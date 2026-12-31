@@ -1,0 +1,31 @@
+services:
+  fincer:
+    build: .
+    image: fincer:latest
+    container_name: fincer
+    restart: unless-stopped
+    env_file: .env
+    # Fixos aqui para o .env não sobrescrever os valores certos do container.
+    environment:
+      FINCER_DATA_DIR: /data
+      LOG_FORMAT: json
+    # Rode com o UID/GID de um usuário do NAS para poder mexer em data/fila pelo SMB.
+    user: "${FINCER_UID:-10001}:${FINCER_GID:-10001}"
+    volumes:
+      # data/fila  → pastas da fila (pode compartilhar via SMB)
+      # data/banco → SQLite (NÃO compartilhe: abrir o banco pela rede com o container rodando corrompe)
+      # No NAS, troque por um caminho fixo, ex.: /volume1/docker/fincer/data:/data
+      - ./data:/data
+    tmpfs:
+      - /tmp:size=64m # imagens temporárias do OCR
+    read_only: true
+    cap_drop: [ALL]
+    security_opt:
+      - no-new-privileges:true
+    pids_limit: 100
+    mem_limit: 384m # OCR de um comprovante usa ~150–190 MB no pico (medido)
+    logging:
+      driver: json-file
+      options:
+        max-size: 10m
+        max-file: "3"

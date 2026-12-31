@@ -1,0 +1,11 @@
+# Segredos
+.env
+
+# Dados da fila e banco (ficam no volume do NAS)
+/data/
+
+# Comprovantes reais usados para testar (dados pessoais): nunca versionar
+/amostras/
+
+# Build
+/bin/
