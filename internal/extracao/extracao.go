@@ -5,8 +5,6 @@ package extracao
 import (
 	"bytes"
 	"context"
-	"errors"
-	"fmt"
 	"image"
 	_ "image/jpeg" // registra o decodificador para image.Decode
 	"image/png"
@@ -16,6 +14,8 @@ import (
 	"strings"
 
 	"golang.org/x/image/draw"
+
+	"github.com/marlonseben1/fincer/internal/erros"
 )
 
 const (
@@ -26,11 +26,6 @@ const (
 	ampliacaoMax  = 4
 )
 
-var (
-	ErrFormatoNaoSuportado = errors.New("formato não suportado")
-	ErrSemTexto            = errors.New("nenhum texto encontrado")
-)
-
 type Padrao struct{}
 
 func (Padrao) Extrair(ctx context.Context, caminho string) (string, error) {
@@ -38,7 +33,7 @@ func (Padrao) Extrair(ctx context.Context, caminho string) (string, error) {
 	case ".png", ".jpg", ".jpeg":
 		return imagem(ctx, caminho)
 	default:
-		return "", fmt.Errorf("%w: %q (envie a imagem do comprovante, PNG ou JPG)", ErrFormatoNaoSuportado, ext)
+		return "", erros.Wrap(erros.ErrFormatoNaoSuportado, "extensão %q", ext)
 	}
 }
 
@@ -63,17 +58,17 @@ func prepararImagem(caminho string) (string, error) {
 
 	cfg, _, err := image.DecodeConfig(f)
 	if err != nil {
-		return "", fmt.Errorf("%w: imagem ilegível: %v", ErrFormatoNaoSuportado, err)
+		return "", erros.Wrap(erros.ErrFormatoNaoSuportado, "imagem ilegível (%v)", err)
 	}
 	if cfg.Width*cfg.Height > maxPixels {
-		return "", fmt.Errorf("imagem grande demais (%dx%d)", cfg.Width, cfg.Height)
+		return "", erros.Wrap(erros.ErrArquivoGrande, "imagem de %dx%d", cfg.Width, cfg.Height)
 	}
 	if _, err := f.Seek(0, 0); err != nil {
 		return "", err
 	}
 	img, _, err := image.Decode(f)
 	if err != nil {
-		return "", fmt.Errorf("%w: imagem ilegível: %v", ErrFormatoNaoSuportado, err)
+		return "", erros.Wrap(erros.ErrFormatoNaoSuportado, "imagem ilegível (%v)", err)
 	}
 
 	fator := 1
@@ -109,18 +104,18 @@ func executar(ctx context.Context, nome string, args ...string) (string, error) 
 	cmd.Stdout, cmd.Stderr = saida, &stderr
 	if err := cmd.Run(); err != nil {
 		switch {
-		case errors.Is(err, exec.ErrNotFound):
-			return "", fmt.Errorf("%s não encontrado no sistema", nome)
+		case erros.Is(err, exec.ErrNotFound):
+			return "", erros.Newf("%s não encontrado no sistema", nome)
 		case saida.estourou:
-			return "", fmt.Errorf("%s gerou mais de %d MB de texto; não parece um comprovante", nome, maxSaida>>20)
+			return "", erros.Wrap(erros.ErrTextoGrande, "%s gerou mais de %d MB", nome, maxSaida>>20)
 		case ctx.Err() != nil:
 			return "", ctx.Err()
 		}
-		return "", fmt.Errorf("%s: %w: %s", nome, err, strings.TrimSpace(stderr.String()))
+		return "", erros.Wrap(err, "%s (%s)", nome, strings.TrimSpace(stderr.String()))
 	}
 	texto := strings.TrimSpace(saida.String())
 	if texto == "" {
-		return "", ErrSemTexto
+		return "", erros.ErrSemTexto
 	}
 	return texto, nil
 }
@@ -135,7 +130,7 @@ type limitado struct {
 func (l *limitado) Write(p []byte) (int, error) {
 	if l.Len()+len(p) > l.max {
 		l.estourou = true
-		return 0, errors.New("saída grande demais")
+		return 0, erros.ErrTextoGrande
 	}
 	return l.Buffer.Write(p)
 }

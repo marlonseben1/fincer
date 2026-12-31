@@ -16,6 +16,8 @@ import (
 	"regexp"
 	"strings"
 	"time"
+
+	"github.com/marlonseben1/fincer/internal/erros"
 )
 
 const (
@@ -40,11 +42,11 @@ func (p Pastas) tmp() string { return filepath.Join(p.Raiz, ".tmp") }
 func (p Pastas) Criar() error {
 	for _, dir := range []string{p.Entrada(), p.Processando(), p.Processados(), p.Erro(), p.tmp()} {
 		if err := os.MkdirAll(dir, permPasta); err != nil {
-			return fmt.Errorf("criar pasta %s: %w", dir, err)
+			return erros.Wrap(err, "criar pasta %s", dir)
 		}
 		// MkdirAll respeita a umask; aplica a permissão explicitamente.
 		if err := os.Chmod(dir, permPasta); err != nil {
-			return fmt.Errorf("ajustar permissão de %s: %w", dir, err)
+			return erros.Wrap(err, "ajustar permissão de %s", dir)
 		}
 	}
 	return nil

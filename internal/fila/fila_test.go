@@ -3,7 +3,6 @@ package fila
 import (
 	"context"
 	"database/sql"
-	"errors"
 	"fmt"
 	"io"
 	"log/slog"
@@ -15,6 +14,7 @@ import (
 
 	"github.com/marlonseben1/fincer/internal/comprovantes"
 	"github.com/marlonseben1/fincer/internal/db"
+	"github.com/marlonseben1/fincer/internal/erros"
 	"github.com/marlonseben1/fincer/internal/lancamentos"
 )
 
@@ -38,7 +38,7 @@ func (n *notificadorFalso) Processado(_ context.Context, c comprovantes.Comprova
 	n.restantes = append(n.restantes, r)
 	return fmt.Sprintf("ts-%d", len(n.processados))
 }
-func (n *notificadorFalso) Falhou(_ context.Context, c comprovantes.Comprovante, r int) {
+func (n *notificadorFalso) Falhou(_ context.Context, c comprovantes.Comprovante, _ error, r int) {
 	n.falhas = append(n.falhas, c)
 	n.restantes = append(n.restantes, r)
 }
@@ -159,11 +159,11 @@ func TestReceberColocaNaEntradaEDetectaDuplicado(t *testing.T) {
 func TestReceberRecusaVazioEGrande(t *testing.T) {
 	a := novoAmbiente(t)
 	ctx := context.Background()
-	if _, _, err := a.fila.Receber(ctx, strings.NewReader(""), slackEntrada()); !errors.Is(err, ErrArquivoVazio) {
+	if _, _, err := a.fila.Receber(ctx, strings.NewReader(""), slackEntrada()); !erros.Is(err, erros.ErrArquivoVazio) {
 		t.Errorf("vazio: %v", err)
 	}
 	grande := io.LimitReader(zeros{}, TamanhoMaximo+10)
-	if _, _, err := a.fila.Receber(ctx, grande, slackEntrada()); !errors.Is(err, ErrArquivoGrande) {
+	if _, _, err := a.fila.Receber(ctx, grande, slackEntrada()); !erros.Is(err, erros.ErrArquivoGrande) {
 		t.Errorf("grande: %v", err)
 	}
 	if got := arquivos(t, a.pastas.Entrada()); len(got) != 0 {
@@ -249,7 +249,7 @@ func TestWorkerProcessaComSucesso(t *testing.T) {
 func TestWorkerMoveParaErro(t *testing.T) {
 	a := novoAmbiente(t)
 	c := receber(t, a, "img")
-	if err := a.worker(extratorFalso{err: errors.New("ilegível")}).ProcessarPendentes(context.Background()); err != nil {
+	if err := a.worker(extratorFalso{err: erros.New("ilegível")}).ProcessarPendentes(context.Background()); err != nil {
 		t.Fatal(err)
 	}
 	if got := arquivos(t, a.pastas.Erro()); len(got) != 1 {
@@ -268,7 +268,7 @@ type extratorBloqueante struct{ iniciou chan struct{} }
 func (e extratorBloqueante) Extrair(ctx context.Context, _ string) (string, error) {
 	close(e.iniciou)
 	<-ctx.Done()
-	return "", errors.New("signal: killed")
+	return "", erros.New("signal: killed")
 }
 
 func TestDesligarDuranteExtracaoMantemEmProcessando(t *testing.T) {
@@ -347,7 +347,7 @@ func TestCopiaDeJaProcessadoEDescartadaSemNotificar(t *testing.T) {
 func TestReprocessarMovendoDeErroParaEntrada(t *testing.T) {
 	a := novoAmbiente(t)
 	c := receber(t, a, "img")
-	a.worker(extratorFalso{err: errors.New("falhou")}).ProcessarPendentes(context.Background())
+	a.worker(extratorFalso{err: erros.New("falhou")}).ProcessarPendentes(context.Background())
 
 	os.Rename(filepath.Join(a.pastas.Erro(), c.Arquivo), filepath.Join(a.pastas.Entrada(), c.Arquivo))
 	w := a.worker(extratorFalso{texto: "agora foi"})

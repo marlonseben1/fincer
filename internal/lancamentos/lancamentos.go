@@ -5,9 +5,10 @@ package lancamentos
 import (
 	"context"
 	"database/sql"
-	"errors"
 	"fmt"
 	"time"
+
+	"github.com/marlonseben1/fincer/internal/erros"
 )
 
 type Tipo string
@@ -106,7 +107,7 @@ func NovoRepo(db *sql.DB) *Repo {
 func (r *Repo) CriarPendente(ctx context.Context, n Novo) (l Lancamento, duplicado bool, err error) {
 	tx, err := r.db.BeginTx(ctx, nil)
 	if err != nil {
-		return l, false, fmt.Errorf("iniciar transação: %w", err)
+		return l, false, erros.Wrap(err, "iniciar transação")
 	}
 	defer tx.Rollback()
 
@@ -123,7 +124,7 @@ func (r *Repo) CriarPendente(ctx context.Context, n Novo) (l Lancamento, duplica
 	agora := r.agora().UTC().Format(layoutData)
 	var contaID int64
 	if err := tx.QueryRowContext(ctx, `SELECT id FROM contas WHERE nome = ?`, contaComprovantes).Scan(&contaID); err != nil {
-		return l, false, fmt.Errorf("buscar conta %s: %w", contaComprovantes, err)
+		return l, false, erros.Wrap(err, "buscar conta %s", contaComprovantes)
 	}
 
 	var favorecidoID, categoriaID sql.NullInt64
@@ -136,8 +137,8 @@ func (r *Repo) CriarPendente(ctx context.Context, n Novo) (l Lancamento, duplica
 		err = tx.QueryRowContext(ctx, `
 			SELECT c.id FROM favorecidos f JOIN categorias c ON c.id = f.categoria_padrao_id
 			WHERE f.id = ? AND c.tipo = ? AND c.arquivada_em IS NULL`, id, n.Tipo).Scan(&categoriaID)
-		if err != nil && !errors.Is(err, sql.ErrNoRows) {
-			return l, false, fmt.Errorf("buscar categoria padrão: %w", err)
+		if err != nil && !erros.Is(err, sql.ErrNoRows) {
+			return l, false, erros.Wrap(err, "buscar categoria padrão")
 		}
 	}
 
@@ -151,13 +152,13 @@ func (r *Repo) CriarPendente(ctx context.Context, n Novo) (l Lancamento, duplica
 		tipo, n.Valor, n.Data, n.Descricao, n.Meio, contaID, categoriaID,
 		favorecidoID, n.IDExterno, n.ComprovanteID, agora, agora).Scan(&id)
 	if err != nil {
-		return l, false, fmt.Errorf("criar lançamento: %w", err)
+		return l, false, erros.Wrap(err, "criar lançamento")
 	}
 	if l, _, err = buscar(ctx, tx, `l.id = ?`, id); err != nil {
 		return l, false, err
 	}
 	if err := tx.Commit(); err != nil {
-		return l, false, fmt.Errorf("gravar lançamento: %w", err)
+		return l, false, erros.Wrap(err, "gravar lançamento")
 	}
 	return l, false, nil
 }
@@ -168,7 +169,7 @@ func (r *Repo) GravarMensagem(ctx context.Context, id int64, canal, ts string) e
 		UPDATE lancamentos SET slack_canal = ?, slack_ts = ?, atualizado_em = ? WHERE id = ?`,
 		canal, ts, r.agora().UTC().Format(layoutData), id)
 	if err != nil {
-		return fmt.Errorf("gravar mensagem do lançamento %d: %w", id, err)
+		return erros.Wrap(err, "gravar mensagem do lançamento %d", id)
 	}
 	return nil
 }
@@ -178,11 +179,6 @@ const (
 	EmojiInverter      = "repeat"           // receita ↔ despesa, ou o sentido da transferência
 	EmojiTransferencia = "left_right_arrow" // transferência entre a conta do comprovante e Investimentos
 	EmojiIgnorar       = "no_entry_sign"    // fora das contas
-)
-
-var (
-	ErrEmojiDesconhecido = errors.New("emoji sem significado para lançamentos")
-	ErrSemLancamento     = errors.New("mensagem sem comprovante nem lançamento")
 )
 
 // Reacao é o efeito de um emoji sobre o lançamento de uma mensagem do Slack.
@@ -202,12 +198,12 @@ type Reacao struct {
 // Categoria e transferência confirmam; 🔁 inverte ao pôr e ao tirar (é a única que não é
 // idempotente: o chamador descarta eventos repetidos).
 //
-// Erros: ErrEmojiDesconhecido e ErrSemLancamento quando não há nada a fazer.
+// Erros: erros.ErrEmojiDesconhecido e erros.ErrSemLancamento quando não há nada a fazer.
 func (r *Repo) AplicarReacao(ctx context.Context, canal, ts, emoji string, adicionada bool) (Reacao, error) {
 	var res Reacao
 	tx, err := r.db.BeginTx(ctx, nil)
 	if err != nil {
-		return res, fmt.Errorf("iniciar transação: %w", err)
+		return res, erros.Wrap(err, "iniciar transação")
 	}
 	defer tx.Rollback()
 
@@ -220,11 +216,11 @@ func (r *Repo) AplicarReacao(ctx context.Context, canal, ts, emoji string, adici
 		err := tx.QueryRowContext(ctx, `
 			SELECT id, nome, emoji, tipo FROM categorias WHERE emoji = ? AND arquivada_em IS NULL`,
 			emoji).Scan(&cat.ID, &cat.Nome, &cat.Emoji, &catTipo)
-		if errors.Is(err, sql.ErrNoRows) {
-			return res, ErrEmojiDesconhecido
+		if erros.Is(err, sql.ErrNoRows) {
+			return res, erros.ErrEmojiDesconhecido
 		}
 		if err != nil {
-			return res, fmt.Errorf("buscar categoria do emoji %s: %w", emoji, err)
+			return res, erros.Wrap(err, "buscar categoria do emoji %s", emoji)
 		}
 	}
 
@@ -237,8 +233,8 @@ func (r *Repo) AplicarReacao(ctx context.Context, canal, ts, emoji string, adici
 		err = tx.QueryRowContext(ctx, `
 			SELECT coalesce(nullif(slack_thread_ts, ''), slack_ts), dados FROM comprovantes WHERE id = ?`,
 			l.ComprovanteID).Scan(&res.ThreadTS, &res.Dados)
-		if err != nil && !errors.Is(err, sql.ErrNoRows) {
-			return res, fmt.Errorf("buscar thread do lançamento %d: %w", l.ID, err)
+		if err != nil && !erros.Is(err, sql.ErrNoRows) {
+			return res, erros.Wrap(err, "buscar thread do lançamento %d", l.ID)
 		}
 	} else {
 		var n int
@@ -250,11 +246,11 @@ func (r *Repo) AplicarReacao(ctx context.Context, canal, ts, emoji string, adici
 			FROM comprovantes WHERE slack_canal = ? AND slack_ts = ?`,
 			canal, ts).Scan(&n, &compID, &emAndamento, &res.ThreadTS, &res.Dados)
 		if err != nil {
-			return res, fmt.Errorf("buscar comprovantes da mensagem: %w", err)
+			return res, erros.Wrap(err, "buscar comprovantes da mensagem")
 		}
 		switch {
 		case n == 0:
-			return res, ErrSemLancamento
+			return res, erros.ErrSemLancamento
 		case n > 1:
 			if adicionada {
 				res.Aviso = fmt.Sprintf("Esta mensagem tem %d comprovantes. Reaja na resposta de cada um, aqui na thread.", n)
@@ -279,7 +275,7 @@ func (r *Repo) AplicarReacao(ctx context.Context, canal, ts, emoji string, adici
 
 	var investimentos int64
 	if err := tx.QueryRowContext(ctx, `SELECT id FROM contas WHERE nome = ?`, contaInvestimentos).Scan(&investimentos); err != nil {
-		return res, fmt.Errorf("buscar conta %s: %w", contaInvestimentos, err)
+		return res, erros.Wrap(err, "buscar conta %s", contaInvestimentos)
 	}
 	// Direção do dinheiro em relação à conta do comprovante, que é o lado que não é Investimentos.
 	entrada := l.Tipo == Receita || (l.Tipo == Transferencia && l.ContaID == investimentos)
@@ -374,7 +370,7 @@ func (r *Repo) AplicarReacao(ctx context.Context, canal, ts, emoji string, adici
 			sql.NullInt64{Int64: novo.destino, Valid: novo.destino != 0},
 			novo.status, agora, agora, l.ID)
 		if err != nil {
-			return res, fmt.Errorf("atualizar lançamento %d: %w", l.ID, err)
+			return res, erros.Wrap(err, "atualizar lançamento %d", l.ID)
 		}
 	}
 	if aprender && l.FavorecidoID != 0 {
@@ -382,14 +378,14 @@ func (r *Repo) AplicarReacao(ctx context.Context, canal, ts, emoji string, adici
 			UPDATE favorecidos SET categoria_padrao_id = ?, atualizado_em = ?
 			WHERE id = ? AND categoria_padrao_id IS NOT ?`, cat.ID, agora, l.FavorecidoID, cat.ID)
 		if err != nil {
-			return res, fmt.Errorf("guardar categoria padrão do favorecido %d: %w", l.FavorecidoID, err)
+			return res, erros.Wrap(err, "guardar categoria padrão do favorecido %d", l.FavorecidoID)
 		}
 	}
 	if res.Lancamento, _, err = buscar(ctx, tx, `l.id = ?`, l.ID); err != nil {
 		return res, err
 	}
 	if err := tx.Commit(); err != nil {
-		return res, fmt.Errorf("gravar reação: %w", err)
+		return res, erros.Wrap(err, "gravar reação")
 	}
 	res.Mudou = res.Lancamento != l
 	return res, nil
@@ -402,15 +398,15 @@ func favorecido(ctx context.Context, tx *sql.Tx, f Favorecido, agora string) (in
 	if err == nil {
 		return id, nil
 	}
-	if !errors.Is(err, sql.ErrNoRows) {
-		return 0, fmt.Errorf("buscar favorecido: %w", err)
+	if !erros.Is(err, sql.ErrNoRows) {
+		return 0, erros.Wrap(err, "buscar favorecido")
 	}
 	err = tx.QueryRowContext(ctx, `
 		INSERT INTO favorecidos (nome, nome_normalizado, documento, criado_em, atualizado_em)
 		VALUES (?, ?, ?, ?, ?) RETURNING id`,
 		f.Nome, f.NomeNormalizado, f.Documento, agora, agora).Scan(&id)
 	if err != nil {
-		return 0, fmt.Errorf("criar favorecido: %w", err)
+		return 0, erros.Wrap(err, "criar favorecido")
 	}
 	return id, nil
 }
@@ -434,11 +430,11 @@ func buscar(ctx context.Context, tx *sql.Tx, onde string, args ...any) (Lancamen
 		&l.FavorecidoID, &l.FavorecidoNome,
 		&l.Categoria.ID, &l.Categoria.Nome, &l.Categoria.Emoji,
 		&l.IDExterno, &l.ComprovanteID, &l.SlackCanal, &l.SlackTS)
-	if errors.Is(err, sql.ErrNoRows) {
+	if erros.Is(err, sql.ErrNoRows) {
 		return l, false, nil
 	}
 	if err != nil {
-		return l, false, fmt.Errorf("buscar lançamento: %w", err)
+		return l, false, erros.Wrap(err, "buscar lançamento")
 	}
 	return l, true, nil
 }

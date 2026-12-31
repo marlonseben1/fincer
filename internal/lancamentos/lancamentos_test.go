@@ -3,7 +3,6 @@ package lancamentos
 import (
 	"context"
 	"database/sql"
-	"errors"
 	"fmt"
 	"path/filepath"
 	"strings"
@@ -11,6 +10,7 @@ import (
 
 	"github.com/marlonseben1/fincer/internal/comprovantes"
 	"github.com/marlonseben1/fincer/internal/db"
+	"github.com/marlonseben1/fincer/internal/erros"
 )
 
 type ambiente struct {
@@ -376,14 +376,14 @@ func TestReacaoMensagens(t *testing.T) {
 	ctx := context.Background()
 	l := a.lancado(t, debito(0, "1"))
 
-	if _, err := a.repo.AplicarReacao(ctx, l.SlackCanal, l.SlackTS, "thumbsup", true); !errors.Is(err, ErrEmojiDesconhecido) {
+	if _, err := a.repo.AplicarReacao(ctx, l.SlackCanal, l.SlackTS, "thumbsup", true); !erros.Is(err, erros.ErrEmojiDesconhecido) {
 		t.Fatalf("emoji desconhecido: %v", err)
 	}
 	a.conn.Exec(`UPDATE categorias SET arquivada_em = '2026-12-31T00:00:00.000000000Z' WHERE emoji = 'tada'`)
-	if _, err := a.repo.AplicarReacao(ctx, l.SlackCanal, l.SlackTS, "tada", true); !errors.Is(err, ErrEmojiDesconhecido) {
+	if _, err := a.repo.AplicarReacao(ctx, l.SlackCanal, l.SlackTS, "tada", true); !erros.Is(err, erros.ErrEmojiDesconhecido) {
 		t.Fatalf("categoria arquivada: %v", err)
 	}
-	if _, err := a.repo.AplicarReacao(ctx, "C1", "outra", "hamburger", true); !errors.Is(err, ErrSemLancamento) {
+	if _, err := a.repo.AplicarReacao(ctx, "C1", "outra", "hamburger", true); !erros.Is(err, erros.ErrSemLancamento) {
 		t.Fatalf("mensagem sem comprovante: %v", err)
 	}
 

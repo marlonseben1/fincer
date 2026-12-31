@@ -2,19 +2,20 @@ package extracao
 
 import (
 	"context"
-	"errors"
 	"image"
 	"image/color"
 	"image/png"
 	"os"
 	"path/filepath"
 	"testing"
+
+	"github.com/marlonseben1/fincer/internal/erros"
 )
 
 func TestFormatosNaoSuportados(t *testing.T) {
 	for _, nome := range []string{"/tmp/foto.HEIC", "/tmp/comprovante.pdf", "/tmp/planilha.xlsx", "/tmp/sem-extensao"} {
-		if _, err := (Padrao{}).Extrair(context.Background(), nome); !errors.Is(err, ErrFormatoNaoSuportado) {
-			t.Errorf("%s: esperava ErrFormatoNaoSuportado, veio %v", nome, err)
+		if _, err := (Padrao{}).Extrair(context.Background(), nome); !erros.Is(err, erros.ErrFormatoNaoSuportado) {
+			t.Errorf("%s: esperava erros.ErrFormatoNaoSuportado, veio %v", nome, err)
 		}
 	}
 }
@@ -22,8 +23,8 @@ func TestFormatosNaoSuportados(t *testing.T) {
 func TestImagemCorrompida(t *testing.T) {
 	caminho := filepath.Join(t.TempDir(), "x.png")
 	os.WriteFile(caminho, []byte("não é png"), 0o600)
-	if _, err := prepararImagem(caminho); !errors.Is(err, ErrFormatoNaoSuportado) {
-		t.Fatalf("esperava ErrFormatoNaoSuportado, veio %v", err)
+	if _, err := prepararImagem(caminho); !erros.Is(err, erros.ErrFormatoNaoSuportado) {
+		t.Fatalf("esperava erros.ErrFormatoNaoSuportado, veio %v", err)
 	}
 }
 

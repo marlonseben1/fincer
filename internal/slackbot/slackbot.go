@@ -9,7 +9,6 @@ import (
 	"cmp"
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"io"
 	"log/slog"
@@ -27,6 +26,7 @@ import (
 
 	"github.com/marlonseben1/fincer/internal/comprovantes"
 	"github.com/marlonseben1/fincer/internal/config"
+	"github.com/marlonseben1/fincer/internal/erros"
 	"github.com/marlonseben1/fincer/internal/fila"
 	"github.com/marlonseben1/fincer/internal/lancamentos"
 )
@@ -89,7 +89,7 @@ func Novo(cfg config.Slack, receptor Receptor, lanc *lancamentos.Repo, log *slog
 func (b *Bot) Rodar(ctx context.Context) error {
 	auth, err := b.api.AuthTestContext(ctx)
 	if err != nil {
-		return fmt.Errorf("autenticar no Slack (confira SLACK_BOT_TOKEN): %w", err)
+		return erros.Wrap(err, "autenticar no Slack (confira SLACK_BOT_TOKEN)")
 	}
 	b.botUserID = auth.UserID
 	b.log.Info("autenticado", "workspace", auth.Team, "bot", auth.User, "canal", b.canalID)
@@ -100,7 +100,7 @@ func (b *Bot) Rodar(ctx context.Context) error {
 		if ctx.Err() != nil {
 			return nil
 		}
-		return fmt.Errorf("socket mode (confira SLACK_APP_TOKEN): %w", err)
+		return erros.Wrap(err, "socket mode (confira SLACK_APP_TOKEN)")
 	})
 	g.Go(func() error { b.lacoDeEventos(ctx); return nil })
 	g.Go(func() error { b.consumir(ctx); return nil })
@@ -261,7 +261,7 @@ func (b *Bot) reagiu(ctx context.Context, r reacao) {
 
 	res, err := b.lancamentos.AplicarReacao(ctx, r.canal, r.ts, r.emoji, r.adicionada)
 	switch {
-	case errors.Is(err, lancamentos.ErrEmojiDesconhecido), errors.Is(err, lancamentos.ErrSemLancamento):
+	case erros.Is(err, erros.ErrEmojiDesconhecido), erros.Is(err, erros.ErrSemLancamento):
 		log.Debug("reação sem efeito", "motivo", err)
 		return
 	case err != nil:
@@ -303,8 +303,8 @@ func (b *Bot) mensagem(ctx context.Context, msg *slackevents.MessageEvent) {
 // receberArquivo baixa um arquivo direto para a fila. Devolve true se ele entrou na fila.
 func (b *Bot) receberArquivo(ctx context.Context, msg *slackevents.MessageEvent, thread string, arq slack.File) bool {
 	log := b.log.With("arquivo", arq.Name, "slack_file", arq.ID)
-	falhar := func(texto string) bool {
-		b.responder(ctx, msg.Channel, thread, ":x: "+texto)
+	falhar := func(err error) bool {
+		b.responder(ctx, msg.Channel, thread, fmt.Sprintf(":x: Não consegui receber `%s`. %s", arq.Name, erros.Mensagem(err)))
 		return false
 	}
 
@@ -313,12 +313,12 @@ func (b *Bot) receberArquivo(ctx context.Context, msg *slackevents.MessageEvent,
 		completo, _, _, err := b.api.GetFileInfoContext(ctx, arq.ID, 0, 0)
 		if err != nil {
 			log.Error("falha ao obter detalhes do arquivo", "erro", err)
-			return falhar(fmt.Sprintf("Não consegui acessar `%s`.", arq.Name))
+			return falhar(err)
 		}
 		arq = *completo
 	}
 	if arq.Size > fila.TamanhoMaximo {
-		return falhar(fmt.Sprintf("`%s` passa de %d MB; não parece um comprovante.", arq.Name, fila.TamanhoMaximo>>20))
+		return falhar(erros.ErrArquivoGrande)
 	}
 
 	// Baixa em streaming: o arquivo vai direto para o disco, sem ficar inteiro na memória.
@@ -334,13 +334,11 @@ func (b *Bot) receberArquivo(ctx context.Context, msg *slackevents.MessageEvent,
 	pr.CloseWithError(io.ErrClosedPipe) // libera o download se o recebimento parou antes do fim
 
 	switch {
-	case errors.Is(err, fila.ErrArquivoGrande):
-		return falhar(fmt.Sprintf("`%s` passa de %d MB; não parece um comprovante.", arq.Name, fila.TamanhoMaximo>>20))
-	case errors.Is(err, fila.ErrArquivoVazio):
-		return falhar(fmt.Sprintf("`%s` veio vazio.", arq.Name))
+	case erros.Is(err, erros.ErrArquivoGrande), erros.Is(err, erros.ErrArquivoVazio):
+		return falhar(err)
 	case err != nil:
 		log.Error("falha ao receber arquivo", "erro", err)
-		return falhar(fmt.Sprintf("Não consegui receber `%s`. Tente de novo.", arq.Name))
+		return falhar(err)
 	case duplicado:
 		b.responder(ctx, msg.Channel, thread, fmt.Sprintf(
 			":recycle: `%s` já tinha sido recebido em %s (comprovante #%d, status: %s).",
@@ -368,13 +366,13 @@ func (b *Bot) Processado(ctx context.Context, c comprovantes.Comprovante, r fila
 }
 
 // Falhou implementa fila.Notificador.
-func (b *Bot) Falhou(ctx context.Context, c comprovantes.Comprovante, restantes int) {
+func (b *Bot) Falhou(ctx context.Context, c comprovantes.Comprovante, err error, restantes int) {
 	if c.Origem != comprovantes.OrigemSlack {
 		return
 	}
 	b.finalizar(ctx, c, restantes, emojiErro)
 	b.responder(ctx, c.SlackCanal, cmp.Or(c.SlackThreadTS, c.SlackTS),
-		fmt.Sprintf(":x: Não consegui processar o comprovante #%d: %s", c.ID, c.Erro))
+		fmt.Sprintf(":x: Não consegui processar o comprovante #%d. %s", c.ID, erros.Mensagem(err)))
 }
 
 // resumo monta a resposta da thread. Com lançamento criado, é o resumoLancamento dele.
@@ -503,5 +501,5 @@ func (b *Bot) desreagir(ctx context.Context, emoji string, ref slack.ItemRef) {
 
 func erroSlack(err error, codigo string) bool {
 	var resp slack.SlackErrorResponse
-	return errors.As(err, &resp) && resp.Err == codigo
+	return erros.As(err, &resp) && resp.Err == codigo
 }

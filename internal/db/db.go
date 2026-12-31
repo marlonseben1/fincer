@@ -5,11 +5,12 @@ import (
 	"context"
 	"database/sql"
 	"embed"
-	"fmt"
 	"io/fs"
 
 	"github.com/pressly/goose/v3"
 	_ "modernc.org/sqlite" // driver Go puro: permite build com CGO_ENABLED=0
+
+	"github.com/marlonseben1/fincer/internal/erros"
 )
 
 //go:embed migrations/*.sql
@@ -24,7 +25,7 @@ func Abrir(ctx context.Context, caminho string) (*sql.DB, error) {
 
 	conn, err := sql.Open("sqlite", dsn)
 	if err != nil {
-		return nil, fmt.Errorf("abrir sqlite: %w", err)
+		return nil, erros.Wrap(err, "abrir sqlite")
 	}
 	// Um único processo escreve; uma conexão evita "database is locked".
 	conn.SetMaxOpenConns(1)
@@ -43,10 +44,10 @@ func migrar(ctx context.Context, conn *sql.DB) error {
 	}
 	provider, err := goose.NewProvider(goose.DialectSQLite3, conn, dir)
 	if err != nil {
-		return fmt.Errorf("preparar migrations: %w", err)
+		return erros.Wrap(err, "preparar migrations")
 	}
 	if _, err := provider.Up(ctx); err != nil {
-		return fmt.Errorf("aplicar migrations: %w", err)
+		return erros.Wrap(err, "aplicar migrations")
 	}
 	return nil
 }

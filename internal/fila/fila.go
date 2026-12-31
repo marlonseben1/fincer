@@ -4,23 +4,17 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
-	"errors"
-	"fmt"
 	"io"
 	"os"
 	"path/filepath"
 	"time"
 
 	"github.com/marlonseben1/fincer/internal/comprovantes"
+	"github.com/marlonseben1/fincer/internal/erros"
 )
 
 // TamanhoMaximo de um comprovante. Comprovantes têm poucas centenas de KB.
 const TamanhoMaximo = 20 << 20
-
-var (
-	ErrArquivoGrande = fmt.Errorf("arquivo maior que %d MB", TamanhoMaximo>>20)
-	ErrArquivoVazio  = errors.New("arquivo vazio")
-)
 
 // Fila recebe comprovantes de qualquer porta de entrada (hoje: Slack) e os coloca em entrada/.
 type Fila struct {
@@ -50,7 +44,7 @@ type Entrada struct {
 func (f *Fila) Receber(ctx context.Context, r io.Reader, e Entrada) (c comprovantes.Comprovante, duplicado bool, err error) {
 	tmp, err := os.CreateTemp(f.pastas.tmp(), "recebendo-*")
 	if err != nil {
-		return c, false, fmt.Errorf("criar arquivo temporário: %w", err)
+		return c, false, erros.Wrap(err, "criar arquivo temporário")
 	}
 	defer os.Remove(tmp.Name()) // no-op depois do rename
 
@@ -64,11 +58,11 @@ func (f *Fila) Receber(ctx context.Context, r io.Reader, e Entrada) (c comprovan
 	}
 	switch {
 	case err != nil:
-		return c, false, fmt.Errorf("gravar comprovante: %w", err)
+		return c, false, erros.Wrap(err, "gravar comprovante")
 	case n > TamanhoMaximo:
-		return c, false, ErrArquivoGrande
+		return c, false, erros.ErrArquivoGrande
 	case n == 0:
-		return c, false, ErrArquivoVazio
+		return c, false, erros.ErrArquivoVazio
 	}
 	hash := hex.EncodeToString(h.Sum(nil))
 
@@ -93,9 +87,9 @@ func (f *Fila) Receber(ctx context.Context, r io.Reader, e Entrada) (c comprovan
 	if err := os.Rename(tmp.Name(), filepath.Join(f.pastas.Entrada(), c.Arquivo)); err != nil {
 		// Desfaz o registro: sem isso, todo reenvio seria tratado como duplicado e nunca processado.
 		if rerr := f.repo.Remover(context.WithoutCancel(ctx), c.ID); rerr != nil {
-			err = errors.Join(err, rerr)
+			err = erros.Join(err, rerr)
 		}
-		return c, false, fmt.Errorf("mover para entrada/: %w", err)
+		return c, false, erros.Wrap(err, "mover para entrada/")
 	}
 	f.avisar(c.Arquivo)
 	return c, false, nil
@@ -110,7 +104,7 @@ func (f *Fila) jaRecebido(ctx context.Context, tmp, hash string, e Entrada) (com
 		return existente, false, err
 	}
 	if !achou {
-		return existente, false, fmt.Errorf("comprovante %s sumiu durante o recebimento", hash[:12])
+		return existente, false, erros.Newf("comprovante %s sumiu durante o recebimento", hash[:12])
 	}
 	destino := filepath.Join(f.pastas.Entrada(), existente.Arquivo)
 	if existente.Status != comprovantes.StatusRecebido || existe(destino) {
@@ -123,7 +117,7 @@ func (f *Fila) jaRecebido(ctx context.Context, tmp, hash string, e Entrada) (com
 		return existente, false, err
 	}
 	if err := os.Rename(tmp, destino); err != nil {
-		return existente, false, fmt.Errorf("mover para entrada/: %w", err)
+		return existente, false, erros.Wrap(err, "mover para entrada/")
 	}
 	f.avisar(existente.Arquivo)
 	return existente, false, nil

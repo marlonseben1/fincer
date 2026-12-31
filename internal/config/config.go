@@ -2,12 +2,12 @@
 package config
 
 import (
-	"errors"
-	"fmt"
 	"log/slog"
 	"os"
 	"strings"
 	"time"
+
+	"github.com/marlonseben1/fincer/internal/erros"
 )
 
 type Slack struct {
@@ -32,7 +32,7 @@ func Carregar() (Config, error) {
 }
 
 func carregar(getenv func(string) string) (Config, error) {
-	var erros []error
+	var problemas []error
 
 	cfg := Config{
 		Slack: Slack{
@@ -47,36 +47,36 @@ func carregar(getenv func(string) string) (Config, error) {
 	}
 
 	if !strings.HasPrefix(cfg.Slack.BotToken, "xoxb-") {
-		erros = append(erros, errors.New("SLACK_BOT_TOKEN ausente ou inválido (deve começar com xoxb-)"))
+		problemas = append(problemas, erros.New("SLACK_BOT_TOKEN ausente ou inválido (deve começar com xoxb-)"))
 	}
 	if !strings.HasPrefix(cfg.Slack.AppToken, "xapp-") {
-		erros = append(erros, errors.New("SLACK_APP_TOKEN ausente ou inválido (deve começar com xapp-)"))
+		problemas = append(problemas, erros.New("SLACK_APP_TOKEN ausente ou inválido (deve começar com xapp-)"))
 	}
 	if c := cfg.Slack.CanalID; c == "" || (c[0] != 'C' && c[0] != 'G') {
-		erros = append(erros, errors.New("SLACK_CANAL_ID ausente ou inválido (ID do #comprovantes, começa com C; veja em detalhes do canal)"))
+		problemas = append(problemas, erros.New("SLACK_CANAL_ID ausente ou inválido (ID do #comprovantes, começa com C; veja em detalhes do canal)"))
 	}
 
 	if len(strings.Fields(cfg.Titular)) < 2 {
-		erros = append(erros, errors.New("FINCER_TITULAR ausente ou incompleto (nome completo do titular, como aparece nos comprovantes)"))
+		problemas = append(problemas, erros.New("FINCER_TITULAR ausente ou incompleto (nome completo do titular, como aparece nos comprovantes)"))
 	}
 
 	intervalo, err := time.ParseDuration(padrao(getenv("FINCER_INTERVALO"), "15s"))
 	if err == nil && intervalo <= 0 {
-		err = errors.New("deve ser positivo")
+		err = erros.New("deve ser positivo")
 	}
 	if err != nil {
-		erros = append(erros, fmt.Errorf("FINCER_INTERVALO inválido (use algo como 15s ou 1m): %w", err))
+		problemas = append(problemas, erros.Wrap(err, "FINCER_INTERVALO inválido (use algo como 15s ou 1m)"))
 	}
 	cfg.Intervalo = intervalo
 
 	if cfg.LogFormat != "text" && cfg.LogFormat != "json" {
-		erros = append(erros, fmt.Errorf("LOG_FORMAT inválido: %q (use text ou json)", cfg.LogFormat))
+		problemas = append(problemas, erros.Newf("LOG_FORMAT inválido: %q (use text ou json)", cfg.LogFormat))
 	}
 	if err := cfg.LogLevel.UnmarshalText([]byte(padrao(getenv("LOG_LEVEL"), "info"))); err != nil {
-		erros = append(erros, fmt.Errorf("LOG_LEVEL inválido (use debug, info, warn ou error): %w", err))
+		problemas = append(problemas, erros.Wrap(err, "LOG_LEVEL inválido (use debug, info, warn ou error)"))
 	}
 
-	return cfg, errors.Join(erros...)
+	return cfg, erros.Join(problemas...)
 }
 
 func padrao(valor, alternativa string) string {

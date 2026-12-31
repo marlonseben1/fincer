@@ -4,9 +4,9 @@ package comprovantes
 import (
 	"context"
 	"database/sql"
-	"errors"
-	"fmt"
 	"time"
+
+	"github.com/marlonseben1/fincer/internal/erros"
 )
 
 type Status string
@@ -45,8 +45,6 @@ type Comprovante struct {
 	AtualizadoEm  time.Time
 }
 
-var ErrNaoEncontrado = errors.New("comprovante não encontrado")
-
 // Layout de largura fixa: ordenar o texto equivale a ordenar no tempo.
 const layoutData = "2006-01-02T15:04:05.000000000Z07:00"
 
@@ -67,11 +65,11 @@ const colunas = `id, hash, arquivo, nome_original, origem, status, tentativas,
 func (r *Repo) BuscarPorHash(ctx context.Context, hash string) (Comprovante, bool, error) {
 	row := r.db.QueryRowContext(ctx, `SELECT `+colunas+` FROM comprovantes WHERE hash = ?`, hash)
 	c, err := scan(row)
-	if errors.Is(err, sql.ErrNoRows) {
+	if erros.Is(err, sql.ErrNoRows) {
 		return Comprovante{}, false, nil
 	}
 	if err != nil {
-		return Comprovante{}, false, fmt.Errorf("buscar comprovante: %w", err)
+		return Comprovante{}, false, erros.Wrap(err, "buscar comprovante")
 	}
 	return c, true, nil
 }
@@ -90,11 +88,11 @@ func (r *Repo) CriarSeNovo(ctx context.Context, c *Comprovante) (criado bool, er
 		c.Hash, c.Arquivo, c.NomeOriginal, c.Origem, c.Status, c.Tentativas,
 		c.SlackCanal, c.SlackTS, c.SlackThreadTS, c.Texto, c.Erro,
 		formatar(agora), formatar(agora)).Scan(&id)
-	if errors.Is(err, sql.ErrNoRows) {
+	if erros.Is(err, sql.ErrNoRows) {
 		return false, nil
 	}
 	if err != nil {
-		return false, fmt.Errorf("criar comprovante: %w", err)
+		return false, erros.Wrap(err, "criar comprovante")
 	}
 	c.ID, c.CriadoEm, c.AtualizadoEm = id, agora, agora
 	return true, nil
@@ -111,10 +109,10 @@ func (r *Repo) Atualizar(ctx context.Context, c *Comprovante) error {
 		c.Origem, c.Status, c.Tentativas, c.SlackCanal, c.SlackTS, c.SlackThreadTS,
 		c.Texto, c.Erro, c.TipoDetectado, c.Dados, c.IDTransacao, formatar(agora), c.ID)
 	if err != nil {
-		return fmt.Errorf("atualizar comprovante %d: %w", c.ID, err)
+		return erros.Wrap(err, "atualizar comprovante %d", c.ID)
 	}
 	if n, err := res.RowsAffected(); err == nil && n == 0 {
-		return fmt.Errorf("atualizar comprovante %d: %w", c.ID, ErrNaoEncontrado)
+		return erros.Wrap(erros.ErrComprovanteNaoEncontrado, "atualizar comprovante %d", c.ID)
 	}
 	c.AtualizadoEm = agora
 	return nil
@@ -123,7 +121,7 @@ func (r *Repo) Atualizar(ctx context.Context, c *Comprovante) error {
 // Remover apaga o registro (usado para desfazer um recebimento que falhou no meio).
 func (r *Repo) Remover(ctx context.Context, id int64) error {
 	if _, err := r.db.ExecContext(ctx, `DELETE FROM comprovantes WHERE id = ?`, id); err != nil {
-		return fmt.Errorf("remover comprovante %d: %w", id, err)
+		return erros.Wrap(err, "remover comprovante %d", id)
 	}
 	return nil
 }
@@ -136,7 +134,7 @@ func (r *Repo) PendentesNaMensagem(ctx context.Context, canal, ts string) (int, 
 		WHERE slack_canal = ? AND slack_ts = ? AND status IN ('recebido', 'processando')`,
 		canal, ts).Scan(&n)
 	if err != nil {
-		return 0, fmt.Errorf("contar pendentes: %w", err)
+		return 0, erros.Wrap(err, "contar pendentes")
 	}
 	return n, nil
 }

@@ -6,14 +6,14 @@
 package nubank
 
 import (
-	"errors"
-	"fmt"
 	"regexp"
 	"sort"
 	"strconv"
 	"strings"
 	"time"
 	_ "time/tzdata" // fuso embutido: não depende do tzdata do sistema
+
+	"github.com/marlonseben1/fincer/internal/erros"
 )
 
 type Tipo string
@@ -31,13 +31,6 @@ const (
 	Entrada      Direcao = "entrada" // dinheiro que chegou ao titular
 	Saida        Direcao = "saida"   // dinheiro que saiu do titular
 	Desconhecida Direcao = "desconhecida"
-)
-
-var (
-	// ErrDesconhecido: o texto não é de um comprovante que o parser conhece.
-	ErrDesconhecido = errors.New("comprovante de tipo desconhecido")
-	// ErrIncompleto: o tipo foi reconhecido, mas faltou valor ou data.
-	ErrIncompleto = errors.New("comprovante incompleto")
 )
 
 // Parte é um dos lados da transação.
@@ -150,7 +143,8 @@ func bate(nome, titular string) bool {
 
 // Interpretar lê o texto de um comprovante do Nubank. titular é o nome completo do dono da conta.
 //
-// Erros: ErrDesconhecido quando o tipo não é reconhecido; ErrIncompleto quando falta valor ou data.
+// Erros: erros.ErrComprovanteDesconhecido quando o tipo não é reconhecido; erros.ErrComprovanteIncompleto
+// quando falta valor ou data.
 // Nos dois casos a Leitura volta com Tipo e Campos preenchidos até onde foi possível.
 func Interpretar(texto, titular string) (Leitura, error) {
 	l := Leitura{Campos: campos(texto), Tipo: TipoDesconhecido, Direcao: Desconhecida}
@@ -167,7 +161,7 @@ func Interpretar(texto, titular string) (Leitura, error) {
 	case pix && strings.Contains(titulo, "comprovante de pagamento"):
 		l.Tipo = TipoPixPagamento
 	default:
-		return l, ErrDesconhecido
+		return l, erros.ErrComprovanteDesconhecido
 	}
 
 	if l.Tipo != TipoDebito { // Pix: a direção depende de quem é o titular
@@ -185,10 +179,10 @@ func Interpretar(texto, titular string) (Leitura, error) {
 
 	var ok bool
 	if l.Valor, ok = valor(l.Campos["Valor"]); !ok {
-		return l, fmt.Errorf("%w: valor ilegível", ErrIncompleto)
+		return l, erros.Wrap(erros.ErrComprovanteIncompleto, "valor ilegível")
 	}
 	if l.Quando, ok = data(texto); !ok {
-		return l, fmt.Errorf("%w: data ilegível", ErrIncompleto)
+		return l, erros.Wrap(erros.ErrComprovanteIncompleto, "data ilegível")
 	}
 	return l, nil
 }

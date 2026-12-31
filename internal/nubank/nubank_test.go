@@ -1,11 +1,12 @@
 package nubank
 
 import (
-	"errors"
 	"os"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/marlonseben1/fincer/internal/erros"
 )
 
 const titular = "Fulano de Tal Silva"
@@ -146,7 +147,7 @@ func TestTipoDesconhecido(t *testing.T) {
 	}
 	for nome, texto := range casos {
 		l, err := Interpretar(texto, titular)
-		if !errors.Is(err, ErrDesconhecido) || l.Tipo != TipoDesconhecido || l.Campos == nil {
+		if !erros.Is(err, erros.ErrComprovanteDesconhecido) || l.Tipo != TipoDesconhecido || l.Campos == nil {
 			t.Errorf("%s: tipo %q err %v campos %v", nome, l.Tipo, err, l.Campos)
 		}
 	}
@@ -154,11 +155,11 @@ func TestTipoDesconhecido(t *testing.T) {
 
 func TestIncompleto(t *testing.T) {
 	semValor := strings.Replace(fixture(t, "debito.txt"), "Valor R$ 14,00", "Valor R$ ??", 1)
-	if l, err := Interpretar(semValor, titular); !errors.Is(err, ErrIncompleto) || l.Tipo != TipoDebito {
+	if l, err := Interpretar(semValor, titular); !erros.Is(err, erros.ErrComprovanteIncompleto) || l.Tipo != TipoDebito {
 		t.Errorf("sem valor: tipo %q err %v", l.Tipo, err)
 	}
 	semData := strings.NewReplacer("29 DEZ 2026 14:24", "").Replace(fixture(t, "debito.txt"))
-	if _, err := Interpretar(semData, titular); !errors.Is(err, ErrIncompleto) {
+	if _, err := Interpretar(semData, titular); !erros.Is(err, erros.ErrComprovanteIncompleto) {
 		t.Errorf("sem data: %v", err)
 	}
 }

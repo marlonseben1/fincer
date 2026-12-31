@@ -41,6 +41,7 @@ internal/lancamentos/  lançamentos, favorecidos e categorias no SQLite; regras 
 internal/comprovantes/ registro de cada comprovante no SQLite
 internal/db/           abertura do SQLite e migrations goose embutidas
 internal/config/       variáveis de ambiente
+internal/erros/        erros conhecidos, Wrap e a frase de cada um para o usuário
 ```
 
 - `fila` não conhece o Slack: fala com ele pelas interfaces `Extrator` e `Notificador`.
@@ -84,8 +85,13 @@ internal/config/       variáveis de ambiente
 
 ### Erros
 
-- Mensagens em português, com contexto: `fmt.Errorf("mover para entrada/: %w", err)`.
-- Erros que o usuário vê no Slack são frases completas, sem detalhe interno.
+- Use `internal/erros` no lugar do `errors` da biblioteca padrão e do `fmt.Errorf`.
+- Mensagens em português, com contexto: `erros.Wrap(err, "mover para %s", destino)`.
+  `erros.Newf` só quando a causa não vai no fim.
+- Erro que alguém precisa distinguir com `erros.Is` é um `Err...` em `internal/erros`, não no
+  pacote que o devolve.
+- O usuário vê `erros.Mensagem(err)`: frase completa, sem detalhe interno. Erro novo que chega ao
+  Slack ganha a sua frase em `frases`; o detalhe fica no log e em `comprovantes.erro`.
 
 ### Banco
 

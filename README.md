@@ -57,6 +57,7 @@ internal/lancamentos/  lançamentos, favorecidos, categorias e regras das reaç�
 internal/comprovantes/ registro de cada comprovante no SQLite
 internal/db/           SQLite e migrations
 internal/config/       variáveis de ambiente
+internal/erros/        erros conhecidos e a frase que o usuário vê para cada um
 ```
 
 A fila não conhece o Slack: outra porta de entrada só precisa colocar o arquivo na fila.

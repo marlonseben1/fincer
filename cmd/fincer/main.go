@@ -16,6 +16,7 @@ import (
 	"github.com/marlonseben1/fincer/internal/comprovantes"
 	"github.com/marlonseben1/fincer/internal/config"
 	"github.com/marlonseben1/fincer/internal/db"
+	"github.com/marlonseben1/fincer/internal/erros"
 	"github.com/marlonseben1/fincer/internal/extracao"
 	"github.com/marlonseben1/fincer/internal/fila"
 	"github.com/marlonseben1/fincer/internal/lancamentos"
@@ -36,7 +37,7 @@ func main() {
 func run() error {
 	cfg, err := config.Carregar()
 	if err != nil {
-		return fmt.Errorf("configuração inválida:\n%w", err)
+		return erros.Newf("configuração inválida:\n%w", err)
 	}
 	log := novoLogger(cfg)
 
@@ -54,11 +55,11 @@ func run() error {
 		return err
 	}
 	if err := pastas.LimparTmp(); err != nil {
-		return fmt.Errorf("limpar downloads interrompidos: %w", err)
+		return erros.Wrap(err, "limpar downloads interrompidos")
 	}
 	dirBanco := filepath.Join(cfg.DataDir, "banco")
 	if err := os.MkdirAll(dirBanco, 0o700); err != nil {
-		return fmt.Errorf("criar pasta do banco: %w", err)
+		return erros.Wrap(err, "criar pasta do banco")
 	}
 
 	conn, err := db.Abrir(ctx, filepath.Join(dirBanco, "fincer.db"))

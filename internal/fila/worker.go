@@ -3,8 +3,6 @@ package fila
 import (
 	"context"
 	"encoding/json"
-	"errors"
-	"fmt"
 	"log/slog"
 	"os"
 	"path/filepath"
@@ -12,6 +10,7 @@ import (
 	"time"
 
 	"github.com/marlonseben1/fincer/internal/comprovantes"
+	"github.com/marlonseben1/fincer/internal/erros"
 	"github.com/marlonseben1/fincer/internal/lancamentos"
 	"github.com/marlonseben1/fincer/internal/nubank"
 )
@@ -27,7 +26,7 @@ type Notificador interface {
 	// Processado devolve o ts da resposta publicada no canal c.SlackCanal ("" se não respondeu).
 	// Quando há lançamento novo, o worker guarda esse ts nele: é ali que o usuário vai reagir.
 	Processado(ctx context.Context, c comprovantes.Comprovante, r Resultado, restantes int) (ts string)
-	Falhou(ctx context.Context, c comprovantes.Comprovante, restantes int)
+	Falhou(ctx context.Context, c comprovantes.Comprovante, err error, restantes int)
 }
 
 // Situacao do comprovante depois de lido com sucesso.
@@ -122,7 +121,7 @@ func (w *Worker) Rodar(ctx context.Context) error {
 func (w *Worker) recuperarInterrompidos() error {
 	itens, err := os.ReadDir(w.Pastas.Processando())
 	if err != nil {
-		return fmt.Errorf("ler processando/: %w", err)
+		return erros.Wrap(err, "ler processando/")
 	}
 	for _, e := range itens {
 		if ignorar(e) {
@@ -131,7 +130,7 @@ func (w *Worker) recuperarInterrompidos() error {
 		w.Log.Warn("retomando comprovante interrompido", "arquivo", e.Name())
 		if err := os.Rename(filepath.Join(w.Pastas.Processando(), e.Name()),
 			filepath.Join(w.Pastas.Entrada(), e.Name())); err != nil {
-			return fmt.Errorf("retomar %s: %w", e.Name(), err)
+			return erros.Wrap(err, "retomar %s", e.Name())
 		}
 		w.Avisar(e.Name())
 	}
@@ -170,7 +169,7 @@ func (w *Worker) ProcessarPendentes(ctx context.Context) error {
 			continue
 		}
 
-		if err := w.processar(ctx, nome); err != nil && !errors.Is(err, context.Canceled) {
+		if err := w.processar(ctx, nome); err != nil && !erros.Is(err, context.Canceled) {
 			w.Log.Error("falha ao processar comprovante", "arquivo", nome, "erro", err)
 		}
 		w.mu.Lock()
@@ -188,7 +187,7 @@ func (w *Worker) processar(ctx context.Context, nome string) error {
 	origem := filepath.Join(w.Pastas.Entrada(), nome)
 	hash, err := hashArquivo(origem)
 	if err != nil {
-		return fmt.Errorf("calcular hash: %w", err)
+		return erros.Wrap(err, "calcular hash")
 	}
 
 	c, err := w.registro(ctx, nome, hash)
@@ -204,7 +203,7 @@ func (w *Worker) processar(ctx context.Context, nome string) error {
 
 	emProcesso := filepath.Join(w.Pastas.Processando(), c.Arquivo)
 	if err := os.Rename(origem, emProcesso); err != nil {
-		return fmt.Errorf("mover para processando/: %w", err)
+		return erros.Wrap(err, "mover para processando/")
 	}
 	if c.Status != comprovantes.StatusProcessando {
 		c.Tentativas = 0 // nova rodada (primeira vez ou reprocessamento pedido); só quedas acumulam
@@ -213,7 +212,7 @@ func (w *Worker) processar(ctx context.Context, nome string) error {
 	c.Status, c.Erro = comprovantes.StatusProcessando, ""
 	if err := w.Repo.Atualizar(ctx, &c); err != nil {
 		if rerr := os.Rename(emProcesso, origem); rerr != nil {
-			err = errors.Join(err, rerr)
+			err = erros.Join(err, rerr)
 		}
 		return err
 	}
@@ -247,7 +246,7 @@ func (w *Worker) processar(ctx context.Context, nome string) error {
 		c.Status = comprovantes.StatusProcessado
 	}
 	if err := os.Rename(emProcesso, filepath.Join(destino, c.Arquivo)); err != nil {
-		return fmt.Errorf("mover para %s: %w", filepath.Base(destino), err)
+		return erros.Wrap(err, "mover para %s", filepath.Base(destino))
 	}
 	if err := w.Repo.Atualizar(fim, &c); err != nil {
 		return err
@@ -259,7 +258,7 @@ func (w *Worker) processar(ctx context.Context, nome string) error {
 	}
 	if errExtracao != nil {
 		log.Warn("comprovante com erro", "erro", errExtracao, "duracao", time.Since(inicio))
-		w.Notificador.Falhou(fim, c, restantes)
+		w.Notificador.Falhou(fim, c, errExtracao, restantes)
 		return nil
 	}
 	log.Info("comprovante processado", "situacao", res.Situacao, "lancamento", res.Lancamento.ID,
@@ -280,13 +279,13 @@ func (w *Worker) lancar(ctx context.Context, c *comprovantes.Comprovante, log *s
 	leitura, errLeitura := nubank.Interpretar(c.Texto, w.Titular)
 	dados, err := json.Marshal(leitura.Campos)
 	if err != nil {
-		return Resultado{}, fmt.Errorf("converter campos lidos: %w", err)
+		return Resultado{}, erros.Wrap(err, "converter campos lidos")
 	}
 	c.TipoDetectado, c.Dados, c.IDTransacao = string(leitura.Tipo), string(dados), leitura.IDTransacao
 
 	res := Resultado{Leitura: leitura}
 	switch {
-	case errors.Is(errLeitura, nubank.ErrDesconhecido):
+	case erros.Is(errLeitura, erros.ErrComprovanteDesconhecido):
 		res.Situacao = NaoReconhecido
 		return res, nil
 	case errLeitura != nil:
@@ -317,8 +316,7 @@ func (w *Worker) lancar(ctx context.Context, c *comprovantes.Comprovante, log *s
 		},
 	})
 	if err != nil {
-		log.Error("falha ao registrar lançamento", "erro", err)
-		return res, errors.New("o texto foi lido, mas não foi possível registrar o lançamento")
+		return res, erros.Join(erros.ErrRegistrarLancamento, err)
 	}
 	res.Situacao, res.Lancamento = Lancado, l
 	if duplicado {
@@ -352,14 +350,14 @@ func (w *Worker) registro(ctx context.Context, nome, hash string) (comprovantes.
 // extrair roda o extrator com tempo limite e protege contra arquivos que derrubam o serviço.
 func (w *Worker) extrair(ctx context.Context, c comprovantes.Comprovante, caminho string) (string, error) {
 	if c.Tentativas > w.MaxTentativas {
-		return "", fmt.Errorf("desisti depois de %d tentativas interrompidas (o arquivo pode estar derrubando o serviço)",
+		return "", erros.Wrap(erros.ErrMuitasTentativas, "desisti depois de %d",
 			c.Tentativas-1)
 	}
 	ctxExt, cancelar := context.WithTimeout(ctx, w.TempoLimite)
 	defer cancelar()
 	texto, err := w.Extrator.Extrair(ctxExt, caminho)
-	if err != nil && errors.Is(ctxExt.Err(), context.DeadlineExceeded) && ctx.Err() == nil {
-		return "", fmt.Errorf("leitura passou do limite de %s", w.TempoLimite)
+	if err != nil && erros.Is(ctxExt.Err(), context.DeadlineExceeded) && ctx.Err() == nil {
+		return "", erros.Wrap(erros.ErrTempoEsgotado, "limite de %s", w.TempoLimite)
 	}
 	return texto, err
 }
