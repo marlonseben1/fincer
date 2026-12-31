@@ -1,0 +1,29 @@
+NU
+
+Comprovante de compra
+no débito
+29 DEZ 2026 14:24
+
+Valor R$ 14,00
+
+Tipo de transação Compra no débito
+
+Dados da transação
+
+Data e hora 29 DEZ 2026 14:24
+Estabelecimento MP *LOJAEXEMPLO
+NSU 000001
+
+Dados do titular do cartão
+
+Nome Fulano de Tal Silva
+CPF ... 123.456 --
+Número do cartão 0000--.....0000
+
+Nu Pagamentos S.A. - Instituição de
+Pagamento
+
+CNPJ 18.236.120/0001-58
+
+ID da transação: 0a0a0aaa - 0000-4a00 -
+aaaa - a00a00aaaaa0

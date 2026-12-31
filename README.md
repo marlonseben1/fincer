@@ -13,21 +13,23 @@ SQLite como banco.
 - Recebimento de comprovantes pelo Slack (Socket Mode, sem porta aberta)
 - Fila de processamento baseada em pastas, com retomada após desligamento
 - OCR das imagens com `tesseract`
-- Detecção de duplicidade pelo hash do arquivo
+- Interpretação dos comprovantes do Nubank (Pix e débito) em lançamentos pendentes
+- Detecção de duplicidade pelo hash do arquivo e pelo ID da transação
 
 ## Estado atual
 
 - [x] Recebe a imagem do comprovante pelo Slack e coloca na fila
 - [x] Lê a imagem com OCR (`tesseract`)
-- [x] Responde na thread com o resultado
-- [ ] Parsers dos comprovantes
-- [ ] Lançamentos, categorias por emoji e resumo do mês
+- [x] Interpreta os comprovantes do Nubank (Pix enviado, Pix recebido, pagamento via Pix e débito)
+- [x] Cria o lançamento pendente e responde na thread com o resumo
+- [ ] Categoria por emoji e confirmação do lançamento
+- [ ] Resumo do mês
 
 ## Arquitetura
 
 ```
-Slack ──▶ slackbot ──▶ fila (entrada/) ──▶ worker ──▶ extracao (OCR) ──▶ processados/ | erro/
-                                              └──▶ responde na thread do Slack
+Slack ──▶ slackbot ──▶ fila (entrada/) ──▶ worker ──▶ extracao (OCR) ──▶ nubank ──▶ lancamentos (pendente)
+                                              └──▶ processados/ | erro/ ──▶ resumo na thread do Slack
 ```
 
 ```
@@ -35,6 +37,8 @@ cmd/fincer/            liga tudo: config → banco → fila → worker + bot
 internal/slackbot/     porta de entrada: recebe arquivos e responde na thread
 internal/fila/         pastas da fila e worker
 internal/extracao/     imagem → texto (amplia a imagem e faz OCR)
+internal/nubank/       texto → dados do comprovante (tipo, valor, data, direção, contraparte)
+internal/lancamentos/  lançamentos, favorecidos e categorias no SQLite
 internal/comprovantes/ registro de cada comprovante no SQLite
 internal/db/           SQLite e migrations
 internal/config/       variáveis de ambiente

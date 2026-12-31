@@ -18,6 +18,7 @@ import (
 	"github.com/marlonseben1/fincer/internal/db"
 	"github.com/marlonseben1/fincer/internal/extracao"
 	"github.com/marlonseben1/fincer/internal/fila"
+	"github.com/marlonseben1/fincer/internal/lancamentos"
 	"github.com/marlonseben1/fincer/internal/slackbot"
 )
 
@@ -67,7 +68,8 @@ func run() error {
 	defer conn.Close()
 
 	repo := comprovantes.NovoRepo(conn)
-	worker := fila.NovoWorker(pastas, repo, extracao.Padrao{}, log.With("componente", "worker"))
+	worker := fila.NovoWorker(pastas, repo, lancamentos.NovoRepo(conn), extracao.Padrao{}, cfg.Titular,
+		log.With("componente", "worker"))
 	worker.Intervalo = cfg.Intervalo
 	bot := slackbot.Novo(cfg.Slack, fila.Nova(pastas, repo, worker.Avisar), log)
 	worker.Notificador = bot

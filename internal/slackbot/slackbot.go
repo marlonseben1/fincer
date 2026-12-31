@@ -14,10 +14,10 @@ import (
 	"log/slog"
 	"net/http"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
-	"unicode/utf8"
 
 	"github.com/slack-go/slack"
 	"github.com/slack-go/slack/slackevents"
@@ -27,14 +27,15 @@ import (
 	"github.com/marlonseben1/fincer/internal/comprovantes"
 	"github.com/marlonseben1/fincer/internal/config"
 	"github.com/marlonseben1/fincer/internal/fila"
+	"github.com/marlonseben1/fincer/internal/lancamentos"
 )
 
 const (
-	limiteTexto = 2500 // caracteres do texto extraído mostrados na thread
-	tempoHTTP   = 60 * time.Second
+	tempoHTTP = 60 * time.Second
 
 	emojiAguardando = "hourglass_flowing_sand"
 	emojiOK         = "white_check_mark"
+	emojiAviso      = "warning"
 	emojiErro       = "x"
 )
 
@@ -263,15 +264,17 @@ func (b *Bot) receberArquivo(ctx context.Context, msg *slackevents.MessageEvent,
 	return true
 }
 
-// Processado implementa fila.Notificador.
-func (b *Bot) Processado(ctx context.Context, c comprovantes.Comprovante, restantes int) {
+// Processado implementa fila.Notificador: responde na thread com o resumo do lançamento.
+func (b *Bot) Processado(ctx context.Context, c comprovantes.Comprovante, r fila.Resultado, restantes int) string {
 	if c.Origem != comprovantes.OrigemSlack {
-		return
+		return ""
 	}
-	b.finalizar(ctx, c, restantes, emojiOK)
-	b.responder(ctx, c.SlackCanal, cmp.Or(c.SlackThreadTS, c.SlackTS), fmt.Sprintf(
-		":page_facing_up: Comprovante #%d lido (%d linhas). Os parsers do Nubank ainda não existem; texto extraído:\n```\n%s\n```",
-		c.ID, strings.Count(c.Texto, "\n")+1, blocoDeCodigo(c.Texto)))
+	emoji := emojiOK
+	if r.Situacao == fila.NaoReconhecido || r.Situacao == fila.Incompleto {
+		emoji = emojiAviso
+	}
+	b.finalizar(ctx, c, restantes, emoji)
+	return b.responder(ctx, c.SlackCanal, cmp.Or(c.SlackThreadTS, c.SlackTS), resumo(c, r))
 }
 
 // Falhou implementa fila.Notificador.
@@ -281,7 +284,59 @@ func (b *Bot) Falhou(ctx context.Context, c comprovantes.Comprovante, restantes 
 	}
 	b.finalizar(ctx, c, restantes, emojiErro)
 	b.responder(ctx, c.SlackCanal, cmp.Or(c.SlackThreadTS, c.SlackTS),
-		fmt.Sprintf(":x: Não consegui ler o comprovante #%d: %s", c.ID, c.Erro))
+		fmt.Sprintf(":x: Não consegui processar o comprovante #%d: %s", c.ID, c.Erro))
+}
+
+// resumo monta a resposta da thread, ex.:
+//
+//	:money_with_wings: *Despesa · R$ 14,00* · 29/12 · MP *LOJAEXEMPLO · débito
+//	Sem categoria
+func resumo(c comprovantes.Comprovante, r fila.Resultado) string {
+	l := r.Leitura
+	switch r.Situacao {
+	case fila.NaoReconhecido:
+		return fmt.Sprintf(":grey_question: Li o comprovante #%d, mas não reconheci o tipo. "+
+			"Por enquanto entendo Pix e compras no débito do Nubank.", c.ID)
+	case fila.Incompleto:
+		return fmt.Sprintf(":grey_question: Li o comprovante #%d, mas não consegui ler o valor ou a data. "+
+			"Nenhum lançamento foi criado.", c.ID)
+	case fila.JaLancado:
+		return fmt.Sprintf(":recycle: Esta transação já foi lançada (lançamento #%d, %s de %s). "+
+			"Nenhum lançamento novo foi criado.", r.Lancamento.ID, reais(l.Valor), l.Quando.Format("02/01"))
+	}
+
+	meio := map[string]string{"pix": "Pix", "debito": "débito"}[l.Meio]
+	if r.Lancamento.Tipo == lancamentos.TipoIndefinido {
+		return fmt.Sprintf(":grey_question: *%s* · %s · %s → %s · %s\n"+
+			"Não identifiquei se é receita ou despesa: o titular não aparece só de um lado. Indique qual é.",
+			reais(l.Valor), l.Quando.Format("02/01"), cmp.Or(l.Origem.Nome, "?"), cmp.Or(l.Destino.Nome, "?"), meio)
+	}
+
+	emoji, tipo := ":money_with_wings:", "Despesa"
+	if r.Lancamento.Tipo == lancamentos.Receita {
+		emoji, tipo = ":moneybag:", "Receita"
+	}
+	partes := []string{fmt.Sprintf("%s *%s · %s*", emoji, tipo, reais(l.Valor)), l.Quando.Format("02/01")}
+	for _, p := range []string{l.Contraparte.Nome, meio, l.Descricao} {
+		if p != "" {
+			partes = append(partes, p)
+		}
+	}
+	categoria := "Sem categoria"
+	if cat := r.Lancamento.Categoria; cat.ID != 0 {
+		categoria = fmt.Sprintf("Categoria sugerida: :%s: %s", cat.Emoji, cat.Nome)
+	}
+	return strings.Join(partes, " · ") + "\n" + categoria
+}
+
+// reais formata centavos no padrão brasileiro: 123456 → "R$ 1.234,56".
+// Lançamentos têm sempre valor positivo; o sinal vem do tipo.
+func reais(centavos int64) string {
+	inteiro := strconv.FormatInt(centavos/100, 10)
+	for i := len(inteiro) - 3; i > 0; i -= 3 {
+		inteiro = inteiro[:i] + "." + inteiro[i:]
+	}
+	return fmt.Sprintf("R$ %s,%02d", inteiro, centavos%100)
 }
 
 // finalizar troca a reação da mensagem; o ⏳ só sai quando todos os arquivos dela terminaram.
@@ -293,12 +348,15 @@ func (b *Bot) finalizar(ctx context.Context, c comprovantes.Comprovante, restant
 	b.reagir(ctx, emoji, ref)
 }
 
-func (b *Bot) responder(ctx context.Context, canal, threadTS, texto string) {
+// responder publica na thread e devolve o ts da mensagem ("" se falhou).
+func (b *Bot) responder(ctx context.Context, canal, threadTS, texto string) string {
 	// escape = true: um nome de arquivo com <!channel> não notifica o canal inteiro.
-	if _, _, err := b.api.PostMessageContext(ctx, canal,
-		slack.MsgOptionText(texto, true), slack.MsgOptionTS(threadTS)); err != nil {
+	_, ts, err := b.api.PostMessageContext(ctx, canal, slack.MsgOptionText(texto, true), slack.MsgOptionTS(threadTS))
+	if err != nil {
 		b.log.Warn("falha ao responder no Slack", "erro", err)
+		return ""
 	}
+	return ts
 }
 
 func (b *Bot) reagir(ctx context.Context, emoji string, ref slack.ItemRef) {
@@ -316,13 +374,4 @@ func (b *Bot) desreagir(ctx context.Context, emoji string, ref slack.ItemRef) {
 func erroSlack(err error, codigo string) bool {
 	var resp slack.SlackErrorResponse
 	return errors.As(err, &resp) && resp.Err == codigo
-}
-
-// blocoDeCodigo corta o texto e impede que ``` dentro dele feche o bloco antes da hora.
-func blocoDeCodigo(s string) string {
-	s = strings.ReplaceAll(s, "```", "'''")
-	if utf8.RuneCountInString(s) <= limiteTexto {
-		return s
-	}
-	return string([]rune(s)[:limiteTexto]) + "\n… (cortado)"
 }

@@ -19,6 +19,7 @@ type Slack struct {
 
 type Config struct {
 	Slack     Slack
+	Titular   string        // nome completo do dono da conta, como nos comprovantes: decide receita × despesa
 	DataDir   string        // contém fila/ (pastas) e banco/ (SQLite)
 	Intervalo time.Duration // varredura de entrada/ para arquivos colocados à mão
 	LogFormat string        // "text" ou "json"
@@ -40,6 +41,7 @@ func carregar(getenv func(string) string) (Config, error) {
 			CanalID:  strings.TrimSpace(getenv("SLACK_CANAL_ID")),
 			Usuarios: lista(getenv("SLACK_USUARIOS")),
 		},
+		Titular:   strings.Join(strings.Fields(getenv("FINCER_TITULAR")), " "),
 		DataDir:   padrao(getenv("FINCER_DATA_DIR"), "./data"),
 		LogFormat: padrao(getenv("LOG_FORMAT"), "text"),
 	}
@@ -52,6 +54,10 @@ func carregar(getenv func(string) string) (Config, error) {
 	}
 	if c := cfg.Slack.CanalID; c == "" || (c[0] != 'C' && c[0] != 'G') {
 		erros = append(erros, errors.New("SLACK_CANAL_ID ausente ou inválido (ID do #comprovantes, começa com C; veja em detalhes do canal)"))
+	}
+
+	if len(strings.Fields(cfg.Titular)) < 2 {
+		erros = append(erros, errors.New("FINCER_TITULAR ausente ou incompleto (nome completo do titular, como aparece nos comprovantes)"))
 	}
 
 	intervalo, err := time.ParseDuration(padrao(getenv("FINCER_INTERVALO"), "15s"))

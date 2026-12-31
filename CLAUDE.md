@@ -13,10 +13,10 @@ SQLite como banco. Testes com `go test`, em `_test.go` ao lado do arquivo testad
 - Recebimento de comprovantes pelo Slack (Socket Mode)
 - Fila de processamento baseada em pastas, com retomada após desligamento
 - OCR das imagens com `tesseract`
-- Detecção de duplicidade pelo hash do arquivo
+- Interpretação dos comprovantes do Nubank e lançamento pendente com resumo na thread
+- Detecção de duplicidade pelo hash do arquivo e pelo ID da transação
 
-Planejado: parsers dos comprovantes, lançamentos com categoria escolhida por emoji e resumo do mês
-por comando.
+Planejado: categoria escolhida por emoji, confirmação dos lançamentos e resumo do mês por comando.
 
 ## Comandos essenciais
 
@@ -35,6 +35,8 @@ cmd/fincer/            liga tudo: config → banco → fila → worker + bot
 internal/slackbot/     porta de entrada: recebe arquivos e responde na thread
 internal/fila/         grava em entrada/ e processa entrada/ → processando/ → processados/ | erro/
 internal/extracao/     imagem → texto (amplia em Go, OCR com tesseract)
+internal/nubank/       texto do OCR → tipo, valor, data, direção e contraparte (fixtures em testdata/)
+internal/lancamentos/  lançamentos, favorecidos e categorias no SQLite
 internal/comprovantes/ registro de cada comprovante no SQLite
 internal/db/           abertura do SQLite e migrations goose embutidas
 internal/config/       variáveis de ambiente
@@ -51,7 +53,8 @@ internal/config/       variáveis de ambiente
 - Valores monetários em **centavos inteiros** (`int64`), nunca `float`. Saldos e totais são
   calculados a partir dos lançamentos, nunca gravados.
 - Datas no banco em UTC com largura fixa (`layoutData` em `comprovantes`), para que ordenar o texto
-  equivalha a ordenar no tempo.
+  equivalha a ordenar no tempo. A data do lançamento é `AAAA-MM-DD` no fuso America/Sao_Paulo.
+- O ID da transação do banco nunca é chave primária: fica em `lancamentos.id_externo`, único por origem.
 
 ### Arquivos da fila
 

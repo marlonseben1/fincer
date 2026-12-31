@@ -1,0 +1,45 @@
+Comprovante de
+pagamento
+30 DEZ 2026 - 10:08:52
+
+Valor R$944,78
+Tipo de transferência Pix
+Destino
+
+Nome SEFAZ
+CNPJ 00000000000100
+Instituição Banco do Estado do Exemplo
+Tipo de conta Conta corrente
+Origem
+
+Nome Fulano de Tal Silva
+Instituição NU PAGAMENTOS - IP
+CPF ... 123.456 - «.
+
+Informações adicionais
+
+Identificador 1010000000000000000000000000
+Vencimento 30/12/2026
+Expiração 30/12/2026 23:59:59
+Valor original R$ 944,78
+Nome do devedor FULANO DE TAL SILVA
+CPF do devedor ... .123.456 - «.
+codigo_de_barras 858000000094478000000000000000000000000000000000
+descricao IPVA
+placa ABC1D23
+renavam 00000000000
+Nome do recebedor IPVA SEFAZ/ XX
+CNPJ do recebedor 00000000000100
+Cidade do recebedor CIDADE EXEMPLO
+UF do recebedor XX
+CEP do recebedor 00000000
+
+Nu Pagamentos S.A. - Instituição de
+Pagamento
+CNPJ 18.236.120/0001-58
+
+ID da transação:
+E00000000202612301308s000bb000002
+
+Estamos aqui para ajudar se você tiver alguma
+dúvida.

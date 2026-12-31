@@ -38,6 +38,9 @@ type Comprovante struct {
 	SlackThreadTS string
 	Texto         string
 	Erro          string
+	TipoDetectado string // nubank.Tipo; "" = ainda não interpretado
+	Dados         string // JSON rótulo → valor do que foi lido; "" = ainda não interpretado
+	IDTransacao   string // ID da transação no banco, quando lido
 	CriadoEm      time.Time
 	AtualizadoEm  time.Time
 }
@@ -57,7 +60,8 @@ func NovoRepo(db *sql.DB) *Repo {
 }
 
 const colunas = `id, hash, arquivo, nome_original, origem, status, tentativas,
-	slack_canal, slack_ts, slack_thread_ts, texto, erro, criado_em, atualizado_em`
+	slack_canal, slack_ts, slack_thread_ts, texto, erro, tipo_detectado, dados, id_transacao,
+	criado_em, atualizado_em`
 
 // BuscarPorHash devolve o comprovante com esse hash, se existir.
 func (r *Repo) BuscarPorHash(ctx context.Context, hash string) (Comprovante, bool, error) {
@@ -102,10 +106,10 @@ func (r *Repo) Atualizar(ctx context.Context, c *Comprovante) error {
 	res, err := r.db.ExecContext(ctx, `
 		UPDATE comprovantes
 		SET origem = ?, status = ?, tentativas = ?, slack_canal = ?, slack_ts = ?, slack_thread_ts = ?,
-		    texto = ?, erro = ?, atualizado_em = ?
+		    texto = ?, erro = ?, tipo_detectado = ?, dados = ?, id_transacao = ?, atualizado_em = ?
 		WHERE id = ?`,
 		c.Origem, c.Status, c.Tentativas, c.SlackCanal, c.SlackTS, c.SlackThreadTS,
-		c.Texto, c.Erro, formatar(agora), c.ID)
+		c.Texto, c.Erro, c.TipoDetectado, c.Dados, c.IDTransacao, formatar(agora), c.ID)
 	if err != nil {
 		return fmt.Errorf("atualizar comprovante %d: %w", c.ID, err)
 	}
@@ -141,7 +145,8 @@ func scan(row *sql.Row) (Comprovante, error) {
 	var c Comprovante
 	var criado, atualizado string
 	err := row.Scan(&c.ID, &c.Hash, &c.Arquivo, &c.NomeOriginal, &c.Origem, &c.Status, &c.Tentativas,
-		&c.SlackCanal, &c.SlackTS, &c.SlackThreadTS, &c.Texto, &c.Erro, &criado, &atualizado)
+		&c.SlackCanal, &c.SlackTS, &c.SlackThreadTS, &c.Texto, &c.Erro,
+		&c.TipoDetectado, &c.Dados, &c.IDTransacao, &criado, &atualizado)
 	if err != nil {
 		return c, err
 	}

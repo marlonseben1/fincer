@@ -2,7 +2,9 @@ package fila
 
 import (
 	"context"
+	"database/sql"
 	"errors"
+	"fmt"
 	"io"
 	"log/slog"
 	"os"
@@ -13,6 +15,7 @@ import (
 
 	"github.com/marlonseben1/fincer/internal/comprovantes"
 	"github.com/marlonseben1/fincer/internal/db"
+	"github.com/marlonseben1/fincer/internal/lancamentos"
 )
 
 type extratorFalso struct {
@@ -24,12 +27,16 @@ func (e extratorFalso) Extrair(context.Context, string) (string, error) { return
 
 type notificadorFalso struct {
 	processados, falhas []comprovantes.Comprovante
+	resultados          []Resultado
 	restantes           []int
 }
 
-func (n *notificadorFalso) Processado(_ context.Context, c comprovantes.Comprovante, r int) {
+// Processado devolve um ts diferente a cada resposta: "ts-1", "ts-2"…
+func (n *notificadorFalso) Processado(_ context.Context, c comprovantes.Comprovante, res Resultado, r int) string {
 	n.processados = append(n.processados, c)
+	n.resultados = append(n.resultados, res)
 	n.restantes = append(n.restantes, r)
+	return fmt.Sprintf("ts-%d", len(n.processados))
 }
 func (n *notificadorFalso) Falhou(_ context.Context, c comprovantes.Comprovante, r int) {
 	n.falhas = append(n.falhas, c)
@@ -38,7 +45,9 @@ func (n *notificadorFalso) Falhou(_ context.Context, c comprovantes.Comprovante,
 
 type ambiente struct {
 	pastas Pastas
+	conn   *sql.DB
 	repo   *comprovantes.Repo
+	lanc   *lancamentos.Repo
 	fila   *Fila
 	notif  *notificadorFalso
 	avisos []string
@@ -56,14 +65,15 @@ func novoAmbiente(t *testing.T) *ambiente {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { conn.Close() })
-	a := &ambiente{pastas: p, repo: comprovantes.NovoRepo(conn), notif: &notificadorFalso{}}
+	a := &ambiente{pastas: p, conn: conn, repo: comprovantes.NovoRepo(conn), lanc: lancamentos.NovoRepo(conn),
+		notif: &notificadorFalso{}}
 	a.fila = Nova(p, a.repo, func(arq string) { a.avisos = append(a.avisos, arq) })
 	return a
 }
 
 // worker cria um worker que já confia nos arquivos avisados pela Fila.
 func (a *ambiente) worker(ext Extrator) *Worker {
-	w := NovoWorker(a.pastas, a.repo, ext, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	w := NovoWorker(a.pastas, a.repo, a.lanc, ext, "Fulano de Tal Silva", slog.New(slog.NewTextHandler(io.Discard, nil)))
 	w.Notificador = a.notif
 	for _, arq := range a.avisos {
 		w.Avisar(arq)
@@ -401,5 +411,159 @@ func TestPastasComPermissaoDeGrupoELimpezaDoTmp(t *testing.T) {
 	}
 	if got := arquivos(t, a.pastas.tmp()); len(got) != 0 {
 		t.Fatalf(".tmp/ = %v", got)
+	}
+}
+
+// ---------- Lançamentos ----------
+
+// textoNubank lê um texto de OCR anonimizado das fixtures do parser.
+func textoNubank(t *testing.T, nome string) string {
+	t.Helper()
+	b, err := os.ReadFile(filepath.Join("..", "nubank", "testdata", nome))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(b)
+}
+
+type lancamentoSalvo struct {
+	id                                   int64
+	tipo, status, data, canal, ts, idExt string
+	valor                                int64
+}
+
+func lancamentosSalvos(t *testing.T, a *ambiente) []lancamentoSalvo {
+	t.Helper()
+	rows, err := a.conn.Query(`SELECT id, coalesce(tipo, ''), status, data, slack_canal, slack_ts, id_externo, valor
+		FROM lancamentos ORDER BY id`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rows.Close()
+	var ls []lancamentoSalvo
+	for rows.Next() {
+		var l lancamentoSalvo
+		if err := rows.Scan(&l.id, &l.tipo, &l.status, &l.data, &l.canal, &l.ts, &l.idExt, &l.valor); err != nil {
+			t.Fatal(err)
+		}
+		ls = append(ls, l)
+	}
+	return ls
+}
+
+func TestWorkerCriaLancamentoPendente(t *testing.T) {
+	a := novoAmbiente(t)
+	c := receber(t, a, "img-debito")
+	a.worker(extratorFalso{texto: textoNubank(t, "debito.txt")}).ProcessarPendentes(context.Background())
+
+	salvo := buscar(t, a, c.Hash)
+	if salvo.Status != comprovantes.StatusProcessado || salvo.TipoDetectado != "debito" ||
+		salvo.IDTransacao != "0a0a0aaa-0000-4a00-aaaa-a00a00aaaaa0" ||
+		!strings.Contains(salvo.Dados, `"Dados da transação/Estabelecimento":"MP *LOJAEXEMPLO"`) {
+		t.Fatalf("comprovante: %+v", salvo)
+	}
+	ls := lancamentosSalvos(t, a)
+	if len(ls) != 1 {
+		t.Fatalf("lançamentos: %+v", ls)
+	}
+	l := ls[0]
+	if l.tipo != "despesa" || l.status != "pendente" || l.valor != 1400 || l.data != "2026-12-29" ||
+		l.idExt != salvo.IDTransacao || l.canal != "C1" || l.ts != "ts-1" {
+		t.Fatalf("lançamento: %+v", l)
+	}
+	r := a.notif.resultados[0]
+	if r.Situacao != Lancado || r.Lancamento.ID != l.id || r.Leitura.Contraparte.Nome != "MP *LOJAEXEMPLO" {
+		t.Fatalf("resultado: %+v", r)
+	}
+}
+
+func TestWorkerNaoDuplicaLancamentoDaMesmaTransacao(t *testing.T) {
+	a := novoAmbiente(t)
+	receber(t, a, "print-1")
+	receber(t, a, "print-2") // outra imagem do mesmo comprovante
+	a.worker(extratorFalso{texto: textoNubank(t, "pix_transferencia.txt")}).ProcessarPendentes(context.Background())
+
+	ls := lancamentosSalvos(t, a)
+	if len(ls) != 1 || ls[0].tipo != "receita" || ls[0].ts != "ts-1" {
+		t.Fatalf("lançamentos: %+v", ls)
+	}
+	if len(a.notif.resultados) != 2 || a.notif.resultados[1].Situacao != JaLancado ||
+		a.notif.resultados[1].Lancamento.ID != ls[0].id {
+		t.Fatalf("resultados: %+v", a.notif.resultados)
+	}
+	if got := arquivos(t, a.pastas.Processados()); len(got) != 2 {
+		t.Fatalf("os dois originais ficam em processados/: %v", got)
+	}
+}
+
+func TestWorkerComprovanteNaoReconhecido(t *testing.T) {
+	a := novoAmbiente(t)
+	c := receber(t, a, "img")
+	a.worker(extratorFalso{texto: "Nota fiscal\nTotal R$ 10,00"}).ProcessarPendentes(context.Background())
+
+	salvo := buscar(t, a, c.Hash)
+	if salvo.Status != comprovantes.StatusProcessado || salvo.TipoDetectado != "desconhecido" {
+		t.Fatalf("comprovante: %+v", salvo)
+	}
+	if got := arquivos(t, a.pastas.Processados()); len(got) != 1 {
+		t.Fatalf("processados/ = %v", got)
+	}
+	if ls := lancamentosSalvos(t, a); len(ls) != 0 {
+		t.Fatalf("não deveria lançar: %+v", ls)
+	}
+	if a.notif.resultados[0].Situacao != NaoReconhecido {
+		t.Fatalf("resultado: %+v", a.notif.resultados[0])
+	}
+}
+
+func TestWorkerComprovanteIncompleto(t *testing.T) {
+	a := novoAmbiente(t)
+	c := receber(t, a, "img")
+	texto := strings.Replace(textoNubank(t, "debito.txt"), "Valor R$ 14,00", "Valor R$ ??", 1)
+	a.worker(extratorFalso{texto: texto}).ProcessarPendentes(context.Background())
+
+	if salvo := buscar(t, a, c.Hash); salvo.Status != comprovantes.StatusProcessado || salvo.TipoDetectado != "debito" {
+		t.Fatalf("comprovante: %+v", salvo)
+	}
+	if ls := lancamentosSalvos(t, a); len(ls) != 0 || a.notif.resultados[0].Situacao != Incompleto {
+		t.Fatalf("lançamentos %+v resultado %+v", ls, a.notif.resultados[0])
+	}
+}
+
+func TestWorkerRetomaLancamentoCriadoAntesDaQueda(t *testing.T) {
+	// Simula queda depois de criar o lançamento e antes de mover o arquivo para processados/.
+	a := novoAmbiente(t)
+	c := receber(t, a, "img")
+	antes, _, err := a.lanc.CriarPendente(context.Background(), lancamentos.Novo{Tipo: lancamentos.Despesa,
+		Valor: 1400, Data: "2026-12-29", Meio: lancamentos.Debito, IDExterno: "0a0a0aaa-0000-4a00-aaaa-a00a00aaaaa0",
+		ComprovanteID: c.ID})
+	if err != nil {
+		t.Fatal(err)
+	}
+	a.worker(extratorFalso{texto: textoNubank(t, "debito.txt")}).ProcessarPendentes(context.Background())
+
+	ls := lancamentosSalvos(t, a)
+	if len(ls) != 1 || ls[0].id != antes.ID || ls[0].ts != "ts-1" {
+		t.Fatalf("lançamentos: %+v", ls)
+	}
+	if a.notif.resultados[0].Situacao != Lancado {
+		t.Fatalf("retomada deveria avisar como lançamento normal: %+v", a.notif.resultados[0])
+	}
+}
+
+func TestWorkerFalhaAoRegistrarLancamentoVaiParaErro(t *testing.T) {
+	a := novoAmbiente(t)
+	c := receber(t, a, "img")
+	if _, err := a.conn.Exec(`DELETE FROM contas`); err != nil { // sem a conta Nubank o INSERT falha
+		t.Fatal(err)
+	}
+	a.worker(extratorFalso{texto: textoNubank(t, "debito.txt")}).ProcessarPendentes(context.Background())
+
+	salvo := buscar(t, a, c.Hash)
+	if salvo.Status != comprovantes.StatusErro || salvo.TipoDetectado != "" || !strings.Contains(salvo.Erro, "lançamento") {
+		t.Fatalf("comprovante: %+v", salvo)
+	}
+	if got := arquivos(t, a.pastas.Erro()); len(got) != 1 || len(a.notif.falhas) != 1 {
+		t.Fatalf("erro/ = %v, falhas = %d", got, len(a.notif.falhas))
 	}
 }
