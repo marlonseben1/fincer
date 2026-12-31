@@ -15,8 +15,9 @@ SQLite como banco. Testes com `go test`, em `_test.go` ao lado do arquivo testad
 - OCR das imagens com `tesseract`
 - Interpretação dos comprovantes do Nubank e lançamento pendente com resumo na thread
 - Detecção de duplicidade pelo hash do arquivo e pelo ID da transação
+- Categoria, confirmação, inversão, transferência e descarte do lançamento por reação com emoji; o resumo na thread é editado para mostrar o estado atual
 
-Planejado: categoria escolhida por emoji, confirmação dos lançamentos e resumo do mês por comando.
+Planejado: resumo do mês por comando.
 
 ## Comandos essenciais
 
@@ -32,11 +33,11 @@ docker run --rm -v "$PWD/amostras:/amostras:ro" fincer:dev extrair /amostras/x.p
 
 ```
 cmd/fincer/            liga tudo: config → banco → fila → worker + bot
-internal/slackbot/     porta de entrada: recebe arquivos e responde na thread
+internal/slackbot/     porta de entrada: recebe arquivos e reações e responde na thread
 internal/fila/         grava em entrada/ e processa entrada/ → processando/ → processados/ | erro/
 internal/extracao/     imagem → texto (amplia em Go, OCR com tesseract)
 internal/nubank/       texto do OCR → tipo, valor, data, direção e contraparte (fixtures em testdata/)
-internal/lancamentos/  lançamentos, favorecidos e categorias no SQLite
+internal/lancamentos/  lançamentos, favorecidos e categorias no SQLite; regras das reações
 internal/comprovantes/ registro de cada comprovante no SQLite
 internal/db/           abertura do SQLite e migrations goose embutidas
 internal/config/       variáveis de ambiente
@@ -70,6 +71,17 @@ internal/config/       variáveis de ambiente
   final, gravar o status, avisar o Slack) usa `context.WithoutCancel` com timeout próprio.
 - Chamadas externas (processos, HTTP) sempre com tempo limite.
 
+### Reações
+
+- A regra fica em `lancamentos.AplicarReacao`, numa transação. O slackbot só filtra o evento
+  (canal, usuário, próprio bot, reenvio) e mostra o resultado: aviso na thread e `chat.update` do resumo.
+- A última reação vence; tirar uma reação só desfaz o efeito dela se ele ainda vale.
+- 🔁 inverte ao pôr e ao tirar. É a única ação não idempotente: o slackbot descarta eventos
+  reenviados pela chave com `event_ts`.
+- Transferência é sempre entre a conta do comprovante e a conta `Investimentos`, e não tem categoria.
+- O resumo da thread é montado do banco (`resumoLancamento`). Só o lançamento sem favorecido usa a leitura
+  do OCR: os nomes de origem e destino gravados em `comprovantes.dados`.
+
 ### Erros
 
 - Mensagens em português, com contexto: `fmt.Errorf("mover para entrada/: %w", err)`.
@@ -84,6 +96,8 @@ internal/config/       variáveis de ambiente
 ### Testes
 
 - Testes da fila usam SQLite real em `t.TempDir()` e fakes de `Extrator`/`Notificador`.
+- Regras das reações testadas em `lancamentos` com SQLite real; o slackbot testa só a tradução
+  do evento e o texto do resumo, sem rede.
 - Comprovantes em testes são texto **anonimizado** (nomes, CPF, placa, cartão, IDs trocados).
   O repositório é público: comprovantes reais, `.env`, `data/` e `amostras/` nunca são versionados.
 

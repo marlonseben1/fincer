@@ -14,6 +14,7 @@ SQLite como banco.
 - Fila de processamento baseada em pastas, com retomada após desligamento
 - OCR das imagens com `tesseract`
 - Interpretação dos comprovantes do Nubank (Pix e débito) em lançamentos pendentes
+- Categoria e decisão de cada lançamento por reação com emoji, com o resumo da thread sempre atualizado
 - Detecção de duplicidade pelo hash do arquivo e pelo ID da transação
 
 ## Estado atual
@@ -22,23 +23,37 @@ SQLite como banco.
 - [x] Lê a imagem com OCR (`tesseract`)
 - [x] Interpreta os comprovantes do Nubank (Pix enviado, Pix recebido, pagamento via Pix e débito)
 - [x] Cria o lançamento pendente e responde na thread com o resumo
-- [ ] Categoria por emoji e confirmação do lançamento
+- [x] Categoriza, confirma, inverte, marca transferência ou ignora o lançamento por reação
 - [ ] Resumo do mês
+
+## Reações
+
+Na resposta do bot ou na mensagem com a imagem (se ela tiver uma imagem só):
+
+| Reação | Efeito |
+|---|---|
+| Categoria: 🍔 🛒 🚗 🏠 💊 🎉 📚 🧾 👕 📱 (despesa) · 💰 💵 (receita) | Define a categoria e confirma; o favorecido passa a sugerir essa categoria |
+| 🔁 | Inverte receita e despesa, ou o sentido da transferência |
+| ↔️ | Transferência entre a conta e Investimentos; confirma |
+| 🚫 | Ignora o lançamento |
+
+A última reação vence. Tirar uma reação desfaz o efeito dela, se ele ainda valer.
 
 ## Arquitetura
 
 ```
 Slack ──▶ slackbot ──▶ fila (entrada/) ──▶ worker ──▶ extracao (OCR) ──▶ nubank ──▶ lancamentos (pendente)
                                               └──▶ processados/ | erro/ ──▶ resumo na thread do Slack
+Reação ──▶ slackbot ──▶ lancamentos (categoria, tipo, status) ──▶ resumo editado na thread
 ```
 
 ```
 cmd/fincer/            liga tudo: config → banco → fila → worker + bot
-internal/slackbot/     porta de entrada: recebe arquivos e responde na thread
+internal/slackbot/     porta de entrada: recebe arquivos e reações e responde na thread
 internal/fila/         pastas da fila e worker
 internal/extracao/     imagem → texto (amplia a imagem e faz OCR)
 internal/nubank/       texto → dados do comprovante (tipo, valor, data, direção, contraparte)
-internal/lancamentos/  lançamentos, favorecidos e categorias no SQLite
+internal/lancamentos/  lançamentos, favorecidos, categorias e regras das reações no SQLite
 internal/comprovantes/ registro de cada comprovante no SQLite
 internal/db/           SQLite e migrations
 internal/config/       variáveis de ambiente

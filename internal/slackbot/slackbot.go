@@ -8,6 +8,7 @@ package slackbot
 import (
 	"cmp"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -44,32 +45,43 @@ type Receptor interface {
 }
 
 type Bot struct {
-	api       *slack.Client
-	sm        *socketmode.Client
-	receptor  Receptor
-	canalID   string
-	usuarios  []string
-	log       *slog.Logger
-	botUserID string
+	api         *slack.Client
+	sm          *socketmode.Client
+	receptor    Receptor
+	lancamentos *lancamentos.Repo
+	canalID     string
+	usuarios    []string
+	log         *slog.Logger
+	botUserID   string
 
 	mensagens chan *slackevents.MessageEvent
+	reacoes   chan reacao
 	mu        sync.Mutex
-	vistas    map[string]time.Time // canal/ts já enfileirados (o Slack pode reenviar o mesmo evento)
+	vistas    map[string]time.Time // eventos já enfileirados (o Slack pode reenviar o mesmo evento)
 }
 
-func Novo(cfg config.Slack, receptor Receptor, log *slog.Logger) *Bot {
+// reacao é um emoji que um usuário autorizado pôs ou tirou de uma mensagem do canal.
+type reacao struct {
+	canal, ts  string // mensagem que recebeu a reação
+	emoji      string // shortname sem os dois-pontos e sem tom de pele
+	adicionada bool
+}
+
+func Novo(cfg config.Slack, receptor Receptor, lanc *lancamentos.Repo, log *slog.Logger) *Bot {
 	api := slack.New(cfg.BotToken,
 		slack.OptionAppLevelToken(cfg.AppToken),
 		slack.OptionHTTPClient(&http.Client{Timeout: tempoHTTP}))
 	return &Bot{
-		api:       api,
-		sm:        socketmode.New(api),
-		receptor:  receptor,
-		canalID:   cfg.CanalID,
-		usuarios:  cfg.Usuarios,
-		log:       log.With("componente", "slack"),
-		mensagens: make(chan *slackevents.MessageEvent, 100),
-		vistas:    map[string]time.Time{},
+		api:         api,
+		sm:          socketmode.New(api),
+		receptor:    receptor,
+		lancamentos: lanc,
+		canalID:     cfg.CanalID,
+		usuarios:    cfg.Usuarios,
+		log:         log.With("componente", "slack"),
+		mensagens:   make(chan *slackevents.MessageEvent, 100),
+		reacoes:     make(chan reacao, 100),
+		vistas:      map[string]time.Time{},
 	}
 }
 
@@ -123,11 +135,15 @@ func (b *Bot) tratar(ctx context.Context, evt socketmode.Event) {
 		if !ok || ev.Type != slackevents.CallbackEvent {
 			return
 		}
-		switch msg := ev.InnerEvent.Data.(type) {
+		switch e := ev.InnerEvent.Data.(type) {
 		case *slackevents.MessageEvent:
-			b.enfileirar(ctx, msg)
+			b.enfileirar(ctx, e)
 		case slackevents.MessageEvent:
-			b.enfileirar(ctx, &msg)
+			b.enfileirar(ctx, &e)
+		case *slackevents.ReactionAddedEvent:
+			b.enfileirarReacao(ctx, *e, true)
+		case *slackevents.ReactionRemovedEvent:
+			b.enfileirarReacao(ctx, slackevents.ReactionAddedEvent(*e), false)
 		}
 	case socketmode.EventTypeInteractive, socketmode.EventTypeSlashCommand:
 		b.ack(ctx, evt) // botões e /fincer entram numa próxima etapa
@@ -148,18 +164,7 @@ func (b *Bot) enfileirar(ctx context.Context, msg *slackevents.MessageEvent) {
 	if !b.aceita(msg) {
 		return
 	}
-	chave := msg.Channel + "/" + msg.TimeStamp
-	agora := time.Now()
-	b.mu.Lock()
-	_, repetida := b.vistas[chave]
-	b.vistas[chave] = agora
-	for k, t := range b.vistas {
-		if agora.Sub(t) > time.Hour {
-			delete(b.vistas, k)
-		}
-	}
-	b.mu.Unlock()
-	if repetida {
+	if b.repetido(msg.Channel + "/" + msg.TimeStamp) {
 		b.log.Debug("evento reenviado ignorado", "ts", msg.TimeStamp)
 		return
 	}
@@ -167,6 +172,54 @@ func (b *Bot) enfileirar(ctx context.Context, msg *slackevents.MessageEvent) {
 	case b.mensagens <- msg:
 	case <-ctx.Done():
 	}
+}
+
+// enfileirarReacao filtra a reação e a entrega ao consumidor, ignorando reenvios.
+func (b *Bot) enfileirarReacao(ctx context.Context, ev slackevents.ReactionAddedEvent, adicionada bool) {
+	r, ok := b.traduzirReacao(ev, adicionada)
+	if !ok {
+		return
+	}
+	// No reenvio o event_ts é o mesmo; pôr, tirar e pôr de novo geram três event_ts diferentes.
+	if b.repetido(fmt.Sprintf("reacao/%t/%s/%s/%s/%s/%s", adicionada, ev.User, r.canal, r.ts, ev.Reaction, ev.EventTimestamp)) {
+		b.log.Debug("reação reenviada ignorada", "ts", r.ts, "emoji", r.emoji)
+		return
+	}
+	select {
+	case b.reacoes <- r:
+	case <-ctx.Done():
+	}
+}
+
+// traduzirReacao filtra o evento de reação; ok = false quando ele deve ser ignorado.
+// reaction_added e reaction_removed têm os mesmos campos.
+func (b *Bot) traduzirReacao(ev slackevents.ReactionAddedEvent, adicionada bool) (r reacao, ok bool) {
+	emoji, _, _ := strings.Cut(ev.Reaction, "::") // "+1::skin-tone-2" → "+1"
+	switch {
+	case ev.User == b.botUserID:
+		return r, false // ⏳ ✅ ⚠️ ❌ do próprio bot
+	case ev.Item.Type != "message" || ev.Item.Channel != b.canalID || ev.Item.Timestamp == "" || emoji == "":
+		return r, false
+	case len(b.usuarios) > 0 && !slices.Contains(b.usuarios, ev.User):
+		b.log.Debug("reação de usuário não autorizado ignorada", "usuario", ev.User)
+		return r, false
+	}
+	return reacao{canal: ev.Item.Channel, ts: ev.Item.Timestamp, emoji: emoji, adicionada: adicionada}, true
+}
+
+// repetido marca a chave como vista e diz se ela já tinha sido vista na última hora.
+func (b *Bot) repetido(chave string) bool {
+	agora := time.Now()
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	_, visto := b.vistas[chave]
+	b.vistas[chave] = agora
+	for k, t := range b.vistas {
+		if agora.Sub(t) > time.Hour {
+			delete(b.vistas, k)
+		}
+	}
+	return visto
 }
 
 func (b *Bot) aceita(msg *slackevents.MessageEvent) bool {
@@ -193,7 +246,41 @@ func (b *Bot) consumir(ctx context.Context) {
 			return
 		case msg := <-b.mensagens:
 			b.mensagem(ctx, msg)
+		case r := <-b.reacoes:
+			b.reagiu(ctx, r)
 		}
+	}
+}
+
+// reagiu aplica a reação ao lançamento da mensagem e reescreve o resumo com o estado novo.
+func (b *Bot) reagiu(ctx context.Context, r reacao) {
+	// Gravar e avisar o Slack não podem ficar pela metade no desligamento.
+	ctx, cancelar := context.WithTimeout(context.WithoutCancel(ctx), 15*time.Second)
+	defer cancelar()
+	log := b.log.With("ts", r.ts, "emoji", r.emoji, "adicionada", r.adicionada)
+
+	res, err := b.lancamentos.AplicarReacao(ctx, r.canal, r.ts, r.emoji, r.adicionada)
+	switch {
+	case errors.Is(err, lancamentos.ErrEmojiDesconhecido), errors.Is(err, lancamentos.ErrSemLancamento):
+		log.Debug("reação sem efeito", "motivo", err)
+		return
+	case err != nil:
+		log.Error("falha ao aplicar reação", "erro", err)
+		return
+	}
+	if res.Aviso != "" {
+		b.responder(ctx, r.canal, res.ThreadTS, ":warning: "+res.Aviso)
+	}
+	l := res.Lancamento
+	if !res.Mudou || l.SlackTS == "" {
+		return
+	}
+	log.Info("lançamento atualizado por reação", "lancamento", l.ID, "tipo", l.Tipo, "status", l.Status,
+		"categoria", l.Categoria.Emoji)
+	// escape = true, como em responder: um nome com <!channel> não notifica o canal.
+	if _, _, _, err := b.api.UpdateMessageContext(ctx, l.SlackCanal, l.SlackTS,
+		slack.MsgOptionText(resumoLancamento(l, res.Dados), true)); err != nil {
+		log.Warn("falha ao atualizar o resumo no Slack", "erro", err)
 	}
 }
 
@@ -274,7 +361,10 @@ func (b *Bot) Processado(ctx context.Context, c comprovantes.Comprovante, r fila
 		emoji = emojiAviso
 	}
 	b.finalizar(ctx, c, restantes, emoji)
-	return b.responder(ctx, c.SlackCanal, cmp.Or(c.SlackThreadTS, c.SlackTS), resumo(c, r))
+	// O resumo também vai para o canal ("Also send to channel"): é o mesmo ts, então reações e
+	// chat.update valem nas duas cópias.
+	return b.responder(ctx, c.SlackCanal, cmp.Or(c.SlackThreadTS, c.SlackTS), resumo(c, r),
+		slack.MsgOptionBroadcast())
 }
 
 // Falhou implementa fila.Notificador.
@@ -287,10 +377,7 @@ func (b *Bot) Falhou(ctx context.Context, c comprovantes.Comprovante, restantes 
 		fmt.Sprintf(":x: Não consegui processar o comprovante #%d: %s", c.ID, c.Erro))
 }
 
-// resumo monta a resposta da thread, ex.:
-//
-//	:money_with_wings: *Despesa · R$ 14,00* · 29/12 · MP *LOJAEXEMPLO · débito
-//	Sem categoria
+// resumo monta a resposta da thread. Com lançamento criado, é o resumoLancamento dele.
 func resumo(c comprovantes.Comprovante, r fila.Resultado) string {
 	l := r.Leitura
 	switch r.Situacao {
@@ -304,29 +391,71 @@ func resumo(c comprovantes.Comprovante, r fila.Resultado) string {
 		return fmt.Sprintf(":recycle: Esta transação já foi lançada (lançamento #%d, %s de %s). "+
 			"Nenhum lançamento novo foi criado.", r.Lancamento.ID, reais(l.Valor), l.Quando.Format("02/01"))
 	}
+	return resumoLancamento(r.Lancamento, c.Dados)
+}
 
-	meio := map[string]string{"pix": "Pix", "debito": "débito"}[l.Meio]
-	if r.Lancamento.Tipo == lancamentos.TipoIndefinido {
-		return fmt.Sprintf(":grey_question: *%s* · %s · %s → %s · %s\n"+
-			"Não identifiquei se é receita ou despesa: o titular não aparece só de um lado. Indique qual é.",
-			reais(l.Valor), l.Quando.Format("02/01"), cmp.Or(l.Origem.Nome, "?"), cmp.Or(l.Destino.Nome, "?"), meio)
+// resumoLancamento mostra o lançamento como está no banco, ex.:
+//
+//	:money_with_wings: *Despesa · R$ 14,00* · 29/12 · MP *LOJAEXEMPLO · débito
+//	Categoria sugerida: :hamburger: Alimentação · reaja com ela para confirmar
+//
+// É a resposta na thread e é reescrito (chat.update) a cada reação que muda o lançamento.
+// dados é o comprovantes.dados dele: sem tipo, é de onde saem os nomes de origem e destino.
+func resumoLancamento(l lancamentos.Lancamento, dados string) string {
+	titulo := map[lancamentos.Tipo]string{
+		lancamentos.Despesa:        ":money_with_wings: *Despesa · %s*",
+		lancamentos.Receita:        ":moneybag: *Receita · %s*",
+		lancamentos.Transferencia:  ":left_right_arrow: *Transferência · %s*",
+		lancamentos.TipoIndefinido: ":grey_question: *%s*",
+	}[l.Tipo]
+	partes := []string{fmt.Sprintf(titulo, reais(l.Valor))}
+	if d, err := time.Parse(time.DateOnly, l.Data); err == nil {
+		partes = append(partes, d.Format("02/01"))
 	}
-
-	emoji, tipo := ":money_with_wings:", "Despesa"
-	if r.Lancamento.Tipo == lancamentos.Receita {
-		emoji, tipo = ":moneybag:", "Receita"
+	if l.Tipo == lancamentos.Transferencia {
+		partes = append(partes, l.ContaNome+" → "+l.ContaDestinoNome)
 	}
-	partes := []string{fmt.Sprintf("%s *%s · %s*", emoji, tipo, reais(l.Valor)), l.Quando.Format("02/01")}
-	for _, p := range []string{l.Contraparte.Nome, meio, l.Descricao} {
+	quem := l.FavorecidoNome
+	if quem == "" {
+		// Sem direção lida não há favorecido: mostra os dois lados lidos, se o JSON tiver algum.
+		var campos map[string]string
+		if json.Unmarshal([]byte(dados), &campos) == nil {
+			origem, destino := campos["Origem/Nome"], campos["Destino/Nome"]
+			if origem != "" || destino != "" {
+				quem = cmp.Or(origem, "?") + " → " + cmp.Or(destino, "?")
+			}
+		}
+	}
+	meio := map[lancamentos.Meio]string{lancamentos.Pix: "Pix", lancamentos.Debito: "débito"}[l.Meio]
+	for _, p := range []string{quem, meio, l.Descricao} {
 		if p != "" {
 			partes = append(partes, p)
 		}
 	}
-	categoria := "Sem categoria"
-	if cat := r.Lancamento.Categoria; cat.ID != 0 {
-		categoria = fmt.Sprintf("Categoria sugerida: :%s: %s", cat.Emoji, cat.Nome)
+
+	var categoria string
+	if c := l.Categoria; c.ID != 0 {
+		categoria = fmt.Sprintf(":%s: %s", c.Emoji, c.Nome)
 	}
-	return strings.Join(partes, " · ") + "\n" + categoria
+	var estado string
+	switch {
+	case l.Status == lancamentos.Ignorado:
+		estado = ":no_entry_sign: Ignorado"
+	case l.Status == lancamentos.Confirmado && categoria != "":
+		estado = ":white_check_mark: Confirmado · " + categoria
+	case l.Status == lancamentos.Confirmado:
+		estado = ":white_check_mark: Confirmado"
+	case l.Tipo == lancamentos.TipoIndefinido:
+		estado = "Não identifiquei se é receita ou despesa. Reaja com uma categoria, " +
+			"com :left_right_arrow: se for transferência ou com :no_entry_sign: para ignorar."
+	case l.Tipo == lancamentos.Transferencia:
+		estado = "Pendente"
+	case categoria != "":
+		estado = "Categoria sugerida: " + categoria + " · reaja com ela para confirmar"
+	default:
+		estado = "Sem categoria · reaja com o emoji da categoria para confirmar"
+	}
+	return strings.Join(partes, " · ") + "\n" + estado
 }
 
 // reais formata centavos no padrão brasileiro: 123456 → "R$ 1.234,56".
@@ -349,9 +478,10 @@ func (b *Bot) finalizar(ctx context.Context, c comprovantes.Comprovante, restant
 }
 
 // responder publica na thread e devolve o ts da mensagem ("" se falhou).
-func (b *Bot) responder(ctx context.Context, canal, threadTS, texto string) string {
+func (b *Bot) responder(ctx context.Context, canal, threadTS, texto string, extras ...slack.MsgOption) string {
 	// escape = true: um nome de arquivo com <!channel> não notifica o canal inteiro.
-	_, ts, err := b.api.PostMessageContext(ctx, canal, slack.MsgOptionText(texto, true), slack.MsgOptionTS(threadTS))
+	opcoes := append([]slack.MsgOption{slack.MsgOptionText(texto, true), slack.MsgOptionTS(threadTS)}, extras...)
+	_, ts, err := b.api.PostMessageContext(ctx, canal, opcoes...)
 	if err != nil {
 		b.log.Warn("falha ao responder no Slack", "erro", err)
 		return ""

@@ -68,10 +68,10 @@ func run() error {
 	defer conn.Close()
 
 	repo := comprovantes.NovoRepo(conn)
-	worker := fila.NovoWorker(pastas, repo, lancamentos.NovoRepo(conn), extracao.Padrao{}, cfg.Titular,
-		log.With("componente", "worker"))
+	lanc := lancamentos.NovoRepo(conn)
+	worker := fila.NovoWorker(pastas, repo, lanc, extracao.Padrao{}, cfg.Titular, log.With("componente", "worker"))
 	worker.Intervalo = cfg.Intervalo
-	bot := slackbot.Novo(cfg.Slack, fila.Nova(pastas, repo, worker.Avisar), log)
+	bot := slackbot.Novo(cfg.Slack, fila.Nova(pastas, repo, worker.Avisar), lanc, log)
 	worker.Notificador = bot
 
 	log.Info("fincer iniciado", "data_dir", cfg.DataDir, "intervalo", cfg.Intervalo)
