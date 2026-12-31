@@ -16,7 +16,7 @@ import (
 
 func TestReais(t *testing.T) {
 	casos := map[int64]string{0: "R$ 0,00", 5: "R$ 0,05", 1400: "R$ 14,00", 94478: "R$ 944,78",
-		123456: "R$ 1.234,56", 100000000: "R$ 1.000.000,00"}
+		123456: "R$ 1.234,56", 100000000: "R$ 1.000.000,00", -5: "-R$ 0,05", -123456: "-R$ 1.234,56"}
 	for centavos, esperado := range casos {
 		if got := reais(centavos); got != esperado {
 			t.Errorf("reais(%d) = %q, esperava %q", centavos, got, esperado)

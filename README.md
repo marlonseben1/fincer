@@ -16,6 +16,7 @@ SQLite como banco.
 - Interpretação dos comprovantes do Nubank (Pix e débito) em lançamentos pendentes
 - Categoria e decisão de cada lançamento por reação com emoji, com o resumo da thread sempre atualizado
 - Detecção de duplicidade pelo hash do arquivo e pelo ID da transação
+- Consulta pelo comando `/fincer`: resumo do mês, pendentes, saldo das contas e cola das reações
 
 ## Estado atual
 
@@ -24,7 +25,7 @@ SQLite como banco.
 - [x] Interpreta os comprovantes do Nubank (Pix enviado, Pix recebido, pagamento via Pix e débito)
 - [x] Cria o lançamento pendente e responde na thread com o resumo
 - [x] Categoriza, confirma, inverte, marca transferência ou ignora o lançamento por reação
-- [ ] Resumo do mês
+- [x] Comando `/fincer`: resumo do mês, pendentes, saldo das contas (com ajuste) e categorias
 
 ## Reações
 
@@ -39,21 +40,39 @@ Na resposta do bot ou na mensagem com a imagem (se ela tiver uma imagem só):
 
 A última reação vence. Tirar uma reação desfaz o efeito dela, se ele ainda valer.
 
+## Comando /fincer
+
+Só no canal do bot; a resposta aparece só para quem pediu.
+
+| Comando | Resposta |
+|---|---|
+| `/fincer resumo [mês]` | Entradas, saídas e saldo do mês, por categoria, e quantos pendentes ficaram de fora. Mês: `12`, `dezembro`, `12/2026` ou `2026-12`; sem mês, o atual |
+| `/fincer pendentes` | Os 20 pendentes mais antigos, com link para o resumo de cada um |
+| `/fincer saldo` | Saldo calculado de cada conta |
+| `/fincer saldo <conta> <valor>` | Corrige o saldo com um lançamento de ajuste, ex.: `/fincer saldo Nubank 1.234,56` |
+| `/fincer categorias` | Emojis das categorias e das ações |
+| `/fincer` ou `/fincer ajuda` | Lista os comandos |
+
+O resumo do mês soma só o que foi confirmado. O saldo das contas soma também os pendentes que já
+têm direção, porque o dinheiro já se moveu. Transferências e ajustes mexem no saldo, mas não são
+receita nem despesa. Ignorados nunca contam.
+
 ## Arquitetura
 
 ```
 Slack ──▶ slackbot ──▶ fila (entrada/) ──▶ worker ──▶ extracao (OCR) ──▶ nubank ──▶ lancamentos (pendente)
                                               └──▶ processados/ | erro/ ──▶ resumo na thread do Slack
 Reação ──▶ slackbot ──▶ lancamentos (categoria, tipo, status) ──▶ resumo editado na thread
+/fincer ──▶ slackbot ──▶ lancamentos (totais, pendentes, saldos, ajuste) ──▶ resposta só para quem pediu
 ```
 
 ```
 cmd/fincer/            liga tudo: config → banco → fila → worker + bot
-internal/slackbot/     porta de entrada: recebe arquivos e reações e responde na thread
+internal/slackbot/     porta de entrada: recebe arquivos, reações e o /fincer e responde
 internal/fila/         pastas da fila e worker
 internal/extracao/     imagem → texto (amplia a imagem e faz OCR)
 internal/nubank/       texto → dados do comprovante (tipo, valor, data, direção, contraparte)
-internal/lancamentos/  lançamentos, favorecidos, categorias e regras das reações no SQLite
+internal/lancamentos/  lançamentos, favorecidos, categorias, regras das reações, totais e saldos no SQLite
 internal/comprovantes/ registro de cada comprovante no SQLite
 internal/db/           SQLite e migrations
 internal/config/       variáveis de ambiente

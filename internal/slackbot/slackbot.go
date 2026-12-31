@@ -1,8 +1,10 @@
 // Package slackbot é a porta de entrada pelo Slack: recebe arquivos do canal via Socket Mode
-// (sem abrir porta no roteador), coloca na fila e responde na thread com o resultado.
+// (sem abrir porta no roteador), coloca na fila e responde na thread com o resultado; recebe
+// também as reações aos lançamentos e o comando /fincer.
 //
 // O laço de eventos só confirma (ack) e enfileira; o download e as respostas rodam num
 // consumidor separado. Assim o ack sai em milissegundos e o Slack não reenvia eventos.
+// A exceção é o /fincer: a resposta vai no próprio ack (ver comando).
 package slackbot
 
 import (
@@ -53,6 +55,7 @@ type Bot struct {
 	usuarios    []string
 	log         *slog.Logger
 	botUserID   string
+	urlSlack    string // do workspace, sem a barra final: base dos links para mensagens
 
 	mensagens chan *slackevents.MessageEvent
 	reacoes   chan reacao
@@ -92,6 +95,7 @@ func (b *Bot) Rodar(ctx context.Context) error {
 		return erros.Wrap(err, "autenticar no Slack (confira SLACK_BOT_TOKEN)")
 	}
 	b.botUserID = auth.UserID
+	b.urlSlack = strings.TrimSuffix(auth.URL, "/")
 	b.log.Info("autenticado", "workspace", auth.Team, "bot", auth.User, "canal", b.canalID)
 
 	g, ctx := errgroup.WithContext(ctx)
@@ -145,8 +149,10 @@ func (b *Bot) tratar(ctx context.Context, evt socketmode.Event) {
 		case *slackevents.ReactionRemovedEvent:
 			b.enfileirarReacao(ctx, slackevents.ReactionAddedEvent(*e), false)
 		}
-	case socketmode.EventTypeInteractive, socketmode.EventTypeSlashCommand:
-		b.ack(ctx, evt) // botões e /fincer entram numa próxima etapa
+	case socketmode.EventTypeSlashCommand:
+		b.comando(ctx, evt)
+	case socketmode.EventTypeInteractive:
+		b.ack(ctx, evt) // botões entram numa próxima etapa
 	}
 }
 
@@ -456,14 +462,18 @@ func resumoLancamento(l lancamentos.Lancamento, dados string) string {
 	return strings.Join(partes, " · ") + "\n" + estado
 }
 
-// reais formata centavos no padrão brasileiro: 123456 → "R$ 1.234,56".
-// Lançamentos têm sempre valor positivo; o sinal vem do tipo.
+// reais formata centavos no padrão brasileiro: 123456 → "R$ 1.234,56"; -5 → "-R$ 0,05".
+// Lançamentos têm valor positivo (o sinal vem do tipo); saldos e ajustes podem ser negativos.
 func reais(centavos int64) string {
+	sinal := ""
+	if centavos < 0 {
+		sinal, centavos = "-", -centavos
+	}
 	inteiro := strconv.FormatInt(centavos/100, 10)
 	for i := len(inteiro) - 3; i > 0; i -= 3 {
 		inteiro = inteiro[:i] + "." + inteiro[i:]
 	}
-	return fmt.Sprintf("R$ %s,%02d", inteiro, centavos%100)
+	return fmt.Sprintf("%sR$ %s,%02d", sinal, inteiro, centavos%100)
 }
 
 // finalizar troca a reação da mensagem; o ⏳ só sai quando todos os arquivos dela terminaram.

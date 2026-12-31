@@ -16,8 +16,7 @@ SQLite como banco. Testes com `go test`, em `_test.go` ao lado do arquivo testad
 - Interpretação dos comprovantes do Nubank e lançamento pendente com resumo na thread
 - Detecção de duplicidade pelo hash do arquivo e pelo ID da transação
 - Categoria, confirmação, inversão, transferência e descarte do lançamento por reação com emoji; o resumo na thread é editado para mostrar o estado atual
-
-Planejado: resumo do mês por comando.
+- Comando `/fincer`: resumo do mês, pendentes com link, saldo das contas com ajuste e cola das reações
 
 ## Comandos essenciais
 
@@ -33,11 +32,11 @@ docker run --rm -v "$PWD/amostras:/amostras:ro" fincer:dev extrair /amostras/x.p
 
 ```
 cmd/fincer/            liga tudo: config → banco → fila → worker + bot
-internal/slackbot/     porta de entrada: recebe arquivos e reações e responde na thread
+internal/slackbot/     porta de entrada: recebe arquivos, reações e o /fincer e responde
 internal/fila/         grava em entrada/ e processa entrada/ → processando/ → processados/ | erro/
 internal/extracao/     imagem → texto (amplia em Go, OCR com tesseract)
 internal/nubank/       texto do OCR → tipo, valor, data, direção e contraparte (fixtures em testdata/)
-internal/lancamentos/  lançamentos, favorecidos e categorias no SQLite; regras das reações
+internal/lancamentos/  lançamentos, favorecidos e categorias no SQLite; regras das reações; totais e saldos
 internal/comprovantes/ registro de cada comprovante no SQLite
 internal/db/           abertura do SQLite e migrations goose embutidas
 internal/config/       variáveis de ambiente
@@ -57,6 +56,13 @@ internal/erros/        erros conhecidos, Wrap e a frase de cada um para o usuár
 - Datas no banco em UTC com largura fixa (`layoutData` em `comprovantes`), para que ordenar o texto
   equivalha a ordenar no tempo. A data do lançamento é `AAAA-MM-DD` no fuso America/Sao_Paulo.
 - O ID da transação do banco nunca é chave primária: fica em `lancamentos.id_externo`, único por origem.
+- Valor de lançamento é sempre positivo e o sinal vem do tipo. A exceção é o `ajuste` de saldo, cujo
+  valor tem sinal (diferença entre o saldo informado e o calculado), sem meio e sem categoria.
+- Ignorado nunca conta. O resumo do mês soma só confirmados; os pendentes aparecem à parte.
+  O saldo da conta (`saldo_inicial` + lançamentos) soma confirmados **e** pendentes com direção: o
+  comprovante já prova o movimento, e assim confirmar um pendente não desfaz um ajuste anterior.
+- Transferência e ajuste não são receita nem despesa: ficam fora das entradas, saídas e categorias,
+  mas mexem no saldo das contas.
 
 ### Arquivos da fila
 
@@ -83,6 +89,18 @@ internal/erros/        erros conhecidos, Wrap e a frase de cada um para o usuár
 - O resumo da thread é montado do banco (`resumoLancamento`). Só o lançamento sem favorecido usa a leitura
   do OCR: os nomes de origem e destino gravados em `comprovantes.dados`.
 
+### Comando /fincer
+
+- A resposta vai no próprio ack do Socket Mode (`AckCtx` com `response_type: ephemeral`): só quem
+  pediu vê, sem outra chamada à API. Por isso as consultas têm tempo limite de 2 s (o Slack espera
+  3 s) e a resposta fica bem abaixo dos 20 KB do ack (`LimitePendentes`).
+- O texto do ack não passa pelo escape de `MsgOptionText`: o que vem do OCR ou do usuário passa por
+  `slackutilsx.EscapeMessage`, e texto fixo com `<` ou `>` usa `&lt;`/`&gt;`.
+- Só responde no canal configurado e, com `SLACK_USUARIOS`, só a esses usuários: o saldo não pode
+  aparecer para quem não vê os comprovantes.
+- `traduzirComando` filtra e interpreta o texto; as consultas ficam em `lancamentos`; os `texto…`
+  montam a resposta. Mês sem ano é o último que já começou (em janeiro, `12` é o dezembro passado).
+
 ### Erros
 
 - Use `internal/erros` no lugar do `errors` da biblioteca padrão e do `fmt.Errorf`.
@@ -102,8 +120,8 @@ internal/erros/        erros conhecidos, Wrap e a frase de cada um para o usuár
 ### Testes
 
 - Testes da fila usam SQLite real em `t.TempDir()` e fakes de `Extrator`/`Notificador`.
-- Regras das reações testadas em `lancamentos` com SQLite real; o slackbot testa só a tradução
-  do evento e o texto do resumo, sem rede.
+- Regras das reações, totais e saldos testados em `lancamentos` com SQLite real; o slackbot testa
+  só a tradução do evento ou do comando e o texto das respostas, sem rede nem banco.
 - Comprovantes em testes são texto **anonimizado** (nomes, CPF, placa, cartão, IDs trocados).
   O repositório é público: comprovantes reais, `.env`, `data/` e `amostras/` nunca são versionados.
 
@@ -112,6 +130,9 @@ internal/erros/        erros conhecidos, Wrap e a frase de cada um para o usuár
 - Dockerfile **multi-stage**: um estágio compila e o final leva só o binário e os pacotes de runtime.
 - O container roda com sistema de arquivos só de leitura, sem capabilities e com limite de memória.
   Mudança que precise relaxar isso tem de ser justificada.
+- Nunca abra `data/banco/fincer.db` pelo host com o container rodando, nem só para ler: o SQLite em
+  WAL não compartilha travas pelo volume do Docker Desktop, e isso corrompe o banco. Pare o container
+  antes ou consulte de dentro dele.
 
 ## Sem abstração especulativa
 

@@ -32,6 +32,9 @@ var (
 	// Reações que não se aplicam a nenhum lançamento (ignoradas em silêncio).
 	ErrEmojiDesconhecido = errors.New("emoji sem significado para lançamentos")
 	ErrSemLancamento     = errors.New("mensagem sem comprovante nem lançamento")
+
+	// Comando /fincer
+	ErrContaDesconhecida = errors.New("conta desconhecida")
 )
 
 // frases que o usuário vê no Slack, na ordem em que são testadas.
@@ -47,6 +50,7 @@ var frases = []struct {
 	{ErrTempoEsgotado, "A leitura demorou demais. Tente enviar a imagem de novo."},
 	{ErrMuitasTentativas, "Desisti depois de várias tentativas: o arquivo pode estar derrubando o serviço."},
 	{ErrRegistrarLancamento, "O texto foi lido, mas não consegui registrar o lançamento."},
+	{ErrContaDesconhecida, "Não conheço essa conta. Veja os nomes com `/fincer saldo`."},
 }
 
 // Mensagem devolve a frase que o usuário vê para err, sem detalhe interno.

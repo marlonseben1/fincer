@@ -14,6 +14,7 @@ func TestMensagem(t *testing.T) {
 		{Join(ErrRegistrarLancamento, New("database is locked")), "O texto foi lido, mas não consegui registrar o lançamento."},
 		{Newf("%w: extensão %q", ErrFormatoNaoSuportado, ".pdf"), "Envie a imagem do comprovante, em PNG ou JPG."},
 		{Wrap(ErrTempoEsgotado, "limite de %s", "2m0s"), "A leitura demorou demais. Tente enviar a imagem de novo."},
+		{Wrap(ErrContaDesconhecida, "ajustar %q", "banco x"), "Não conheço essa conta. Veja os nomes com `/fincer saldo`."},
 		// Erro interno não vaza para o usuário.
 		{New("tesseract (exit status 1)"), "Aconteceu um erro inesperado. Tente de novo."},
 		{context.DeadlineExceeded, "Aconteceu um erro inesperado. Tente de novo."},

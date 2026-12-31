@@ -7,6 +7,7 @@ import (
 	"database/sql"
 	"fmt"
 	"time"
+	_ "time/tzdata" // fuso embutido: não depende do tzdata do sistema
 
 	"github.com/marlonseben1/fincer/internal/erros"
 )
@@ -44,6 +45,15 @@ const contaInvestimentos = "Investimentos"
 // Mesmo layout de comprovantes: largura fixa, ordenar o texto equivale a ordenar no tempo.
 const layoutData = "2006-01-02T15:04:05.000000000Z07:00"
 
+// Fuso de Lancamento.Data e dos meses do resumo.
+var Fuso = func() *time.Location {
+	loc, err := time.LoadLocation("America/Sao_Paulo")
+	if err != nil {
+		panic(err) // impossível com time/tzdata embutido
+	}
+	return loc
+}()
+
 type Categoria struct {
 	ID    int64 // 0 = sem categoria
 	Nome  string
@@ -54,10 +64,10 @@ type Lancamento struct {
 	ID               int64
 	Tipo             Tipo
 	Status           Status
-	Valor            int64  // centavos
+	Valor            int64  // centavos; negativo só no ajuste que baixa o saldo
 	Data             string // AAAA-MM-DD em America/Sao_Paulo
 	Descricao        string
-	Meio             Meio
+	Meio             Meio // "" só no ajuste
 	ContaID          int64
 	ContaNome        string
 	ContaDestinoID   int64     // só em transferência; 0 nos outros tipos
@@ -411,25 +421,32 @@ func favorecido(ctx context.Context, tx *sql.Tx, f Favorecido, agora string) (in
 	return id, nil
 }
 
-func buscar(ctx context.Context, tx *sql.Tx, onde string, args ...any) (Lancamento, bool, error) {
-	var l Lancamento
-	err := tx.QueryRowContext(ctx, `
-		SELECT l.id, coalesce(l.tipo, ''), l.status, l.valor, l.data, l.descricao, l.meio,
-		       l.conta_id, co.nome, coalesce(l.conta_destino_id, 0), coalesce(cd.nome, ''),
-		       coalesce(l.favorecido_id, 0), coalesce(f.nome, ''),
-		       coalesce(c.id, 0), coalesce(c.nome, ''), coalesce(c.emoji, ''),
-		       l.id_externo, coalesce(l.comprovante_id, 0), l.slack_canal, l.slack_ts
-		FROM lancamentos l
+// colunasLancamento e deLancamento montam a consulta que camposLancamento lê.
+const (
+	colunasLancamento = `l.id, coalesce(l.tipo, ''), l.status, l.valor, l.data, l.descricao, l.meio,
+		l.conta_id, co.nome, coalesce(l.conta_destino_id, 0), coalesce(cd.nome, ''),
+		coalesce(l.favorecido_id, 0), coalesce(f.nome, ''),
+		coalesce(c.id, 0), coalesce(c.nome, ''), coalesce(c.emoji, ''),
+		l.id_externo, coalesce(l.comprovante_id, 0), l.slack_canal, l.slack_ts`
+	deLancamento = `FROM lancamentos l
 		JOIN contas co ON co.id = l.conta_id
 		LEFT JOIN contas cd ON cd.id = l.conta_destino_id
 		LEFT JOIN favorecidos f ON f.id = l.favorecido_id
-		LEFT JOIN categorias c ON c.id = l.categoria_id
-		WHERE `+onde, args...).Scan(
-		&l.ID, &l.Tipo, &l.Status, &l.Valor, &l.Data, &l.Descricao, &l.Meio,
+		LEFT JOIN categorias c ON c.id = l.categoria_id`
+)
+
+func camposLancamento(l *Lancamento) []any {
+	return []any{&l.ID, &l.Tipo, &l.Status, &l.Valor, &l.Data, &l.Descricao, &l.Meio,
 		&l.ContaID, &l.ContaNome, &l.ContaDestinoID, &l.ContaDestinoNome,
 		&l.FavorecidoID, &l.FavorecidoNome,
 		&l.Categoria.ID, &l.Categoria.Nome, &l.Categoria.Emoji,
-		&l.IDExterno, &l.ComprovanteID, &l.SlackCanal, &l.SlackTS)
+		&l.IDExterno, &l.ComprovanteID, &l.SlackCanal, &l.SlackTS}
+}
+
+func buscar(ctx context.Context, tx *sql.Tx, onde string, args ...any) (Lancamento, bool, error) {
+	var l Lancamento
+	err := tx.QueryRowContext(ctx, `SELECT `+colunasLancamento+` `+deLancamento+` WHERE `+onde, args...).
+		Scan(camposLancamento(&l)...)
 	if erros.Is(err, sql.ErrNoRows) {
 		return l, false, nil
 	}

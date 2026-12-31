@@ -61,11 +61,35 @@ func TestSementesERegrasDosLancamentos(t *testing.T) {
 			'comprovante', ?, ?)`, destino, categoria, agora, agora)
 		return err
 	}
+	ajustar := func(valor any, status, meio string, categoria any) error {
+		var confirmado any
+		if status == "confirmado" {
+			confirmado = agora
+		}
+		_, err := conn.Exec(`INSERT INTO lancamentos (tipo, status, valor, data, meio, conta_id, categoria_id, origem,
+			criado_em, atualizado_em, confirmado_em) VALUES ('ajuste', ?, ?, '2026-12-31', ?, 1, ?, 'manual', ?, ?, ?)`,
+			status, valor, meio, categoria, agora, agora, confirmado)
+		return err
+	}
+	despesa := func(valor any, meio string) error {
+		_, err := conn.Exec(`INSERT INTO lancamentos (tipo, status, valor, data, meio, conta_id, origem,
+			criado_em, atualizado_em) VALUES ('despesa', 'pendente', ?, '2026-12-30', ?, 1, 'comprovante', ?, ?)`,
+			valor, meio, agora, agora)
+		return err
+	}
 	casos := []struct {
 		nome string
 		err  error
 		ok   bool
 	}{
+		{"ajuste negativo", ajustar(-500, "confirmado", "", nil), true},
+		{"ajuste positivo", ajustar(500, "confirmado", "", nil), true},
+		{"ajuste zero", ajustar(0, "confirmado", "", nil), false},
+		{"ajuste pendente", ajustar(500, "pendente", "", nil), false},
+		{"ajuste com meio", ajustar(500, "confirmado", "pix", nil), false},
+		{"ajuste com categoria", ajustar(500, "confirmado", "", 1), false},
+		{"despesa negativa", despesa(-500, "pix"), false},
+		{"despesa sem meio", despesa(500, ""), false},
 		{"direção desconhecida pendente", inserir(nil, "pendente", nil, "2026-12-30"), true},
 		{"direção desconhecida confirmada", inserir(nil, "confirmado", "2026-12-31T00:00:00.000000000Z", "2026-12-30"), false},
 		{"direção desconhecida ignorada", inserir(nil, "ignorado", nil, "2026-12-30"), true},
@@ -83,8 +107,9 @@ func TestSementesERegrasDosLancamentos(t *testing.T) {
 	}
 }
 
-// A 00003 desce mesmo com o que só ela permite (transferência com Investimentos, direção desconhecida ignorada).
-func TestMigration3DesceComDados(t *testing.T) {
+// As migrations descem mesmo com o que só elas permitem (ajuste; transferência com Investimentos,
+// direção desconhecida ignorada).
+func TestMigrationsDescemComDados(t *testing.T) {
 	ctx := context.Background()
 	conn, err := Abrir(ctx, filepath.Join(t.TempDir(), "teste.db"))
 	if err != nil {
@@ -97,6 +122,8 @@ func TestMigration3DesceComDados(t *testing.T) {
 		 VALUES (NULL, 'ignorado', 100, '2026-12-30', 'pix', 1, 'manual', '` + agora + `', '` + agora + `')`,
 		`INSERT INTO lancamentos (tipo, status, valor, data, meio, conta_id, conta_destino_id, origem, criado_em, atualizado_em, confirmado_em)
 		 VALUES ('transferencia', 'confirmado', 100, '2026-12-30', 'pix', 2, 1, 'manual', '` + agora + `', '` + agora + `', '` + agora + `')`,
+		`INSERT INTO lancamentos (tipo, status, valor, data, meio, conta_id, origem, criado_em, atualizado_em, confirmado_em)
+		 VALUES ('ajuste', 'confirmado', -100, '2026-12-31', '', 1, 'manual', '` + agora + `', '` + agora + `', '` + agora + `')`,
 	} {
 		if _, err := conn.Exec(q); err != nil {
 			t.Fatal(err)
@@ -110,12 +137,14 @@ func TestMigration3DesceComDados(t *testing.T) {
 	if _, err := p.DownTo(ctx, 2); err != nil {
 		t.Fatal("down:", err)
 	}
-	var ignorados, transferencias, contas int
+	var ignorados, transferencias, contas, lancamentos int
+	conn.QueryRow(`SELECT count(*) FROM lancamentos`).Scan(&lancamentos)
 	conn.QueryRow(`SELECT count(*) FROM lancamentos WHERE status = 'ignorado'`).Scan(&ignorados)
 	conn.QueryRow(`SELECT count(*) FROM lancamentos WHERE tipo = 'transferencia' OR conta_id <> 1`).Scan(&transferencias)
 	conn.QueryRow(`SELECT count(*) FROM contas`).Scan(&contas)
-	if ignorados != 0 || transferencias != 0 || contas != 1 {
-		t.Fatalf("depois do down: %d ignorados, %d transferências, %d contas", ignorados, transferencias, contas)
+	if lancamentos != 2 || ignorados != 0 || transferencias != 0 || contas != 1 {
+		t.Fatalf("depois do down: %d lançamentos, %d ignorados, %d transferências, %d contas",
+			lancamentos, ignorados, transferencias, contas)
 	}
 	if _, err := p.Up(ctx); err != nil {
 		t.Fatal("up de novo:", err)
