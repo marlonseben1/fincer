@@ -44,7 +44,7 @@ func TestSementesERegrasDosLancamentos(t *testing.T) {
 	var categorias, contas int
 	conn.QueryRow(`SELECT count(*) FROM categorias`).Scan(&categorias)
 	conn.QueryRow(`SELECT count(*) FROM contas WHERE (nome, tipo) IN (VALUES ('Nubank', 'corrente'), ('Investimentos', 'investimento'))`).Scan(&contas)
-	if categorias != 12 || contas != 2 {
+	if categorias != 23 || contas != 2 {
 		t.Fatalf("sementes: %d categorias, %d contas", categorias, contas)
 	}
 

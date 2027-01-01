@@ -262,10 +262,10 @@ func (r *Repo) AjustarSaldo(ctx context.Context, conta string, saldo int64) (Aju
 	return a, nil
 }
 
-// Categorias devolve as categorias ativas de cada tipo, na ordem em que foram criadas.
+// Categorias devolve as categorias ativas de cada tipo, em ordem alfabética.
 func (r *Repo) Categorias(ctx context.Context) (despesas, receitas []Categoria, err error) {
 	rows, err := r.db.QueryContext(ctx, `
-		SELECT id, nome, emoji, tipo FROM categorias WHERE arquivada_em IS NULL ORDER BY id`)
+		SELECT id, nome, emoji, tipo FROM categorias WHERE arquivada_em IS NULL ORDER BY nome`)
 	if err != nil {
 		return nil, nil, erros.Wrap(err, "listar categorias")
 	}

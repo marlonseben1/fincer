@@ -18,25 +18,46 @@ SQLite como banco.
 - Detecção de duplicidade pelo hash do arquivo e pelo ID da transação
 - Consulta pelo comando `/fincer`: resumo do mês, pendentes, saldo das contas e cola das reações
 
-## Estado atual
-
-- [x] Recebe a imagem do comprovante pelo Slack e coloca na fila
-- [x] Lê a imagem com OCR (`tesseract`)
-- [x] Interpreta os comprovantes do Nubank (Pix enviado, Pix recebido, pagamento via Pix e débito)
-- [x] Cria o lançamento pendente e responde na thread com o resumo
-- [x] Categoriza, confirma, inverte, marca transferência ou ignora o lançamento por reação
-- [x] Comando `/fincer`: resumo do mês, pendentes, saldo das contas (com ajuste) e categorias
-
 ## Reações
 
-Na resposta do bot ou na mensagem com a imagem (se ela tiver uma imagem só):
+Na resposta do bot ou na mensagem com a imagem (se ela tiver uma imagem só). A categoria define o
+lançamento, confirma e passa a ser sugerida para o mesmo favorecido.
 
-| Reação | Efeito |
-|---|---|
-| Categoria: 🍔 🛒 🚗 🏠 💊 🎉 📚 🧾 👕 📱 (despesa) · 💰 💵 (receita) | Define a categoria e confirma; o favorecido passa a sugerir essa categoria |
-| 🔁 | Inverte receita e despesa, ou o sentido da transferência |
-| ↔️ | Transferência entre a conta e Investimentos; confirma |
-| 🚫 | Ignora o lançamento |
+### Categorias
+
+| Emoji | Código no Slack | Categoria | Tipo |
+|---|---|---|---|
+| 🏋️ | `:weight_lifter:` | Academia | despesa |
+| 🍔 | `:hamburger:` | Alimentação | despesa |
+| 📺 | `:tv:` | Assinaturas | despesa |
+| 🏠 | `:house:` | Casa | despesa |
+| 🛍️ | `:shopping_bags:` | Compras | despesa |
+| ⚡ | `:zap:` | Contas da casa | despesa |
+| 💈 | `:barber:` | Cuidados pessoais | despesa |
+| 📚 | `:books:` | Educação | despesa |
+| 🧾 | `:receipt:` | Impostos | despesa |
+| 🎉 | `:tada:` | Lazer | despesa |
+| 🔧 | `:wrench:` | Mecânico | despesa |
+| 🛒 | `:shopping_trolley:` | Mercado | despesa |
+| 🐾 | `:feet:` | Pets | despesa |
+| 🎁 | `:gift:` | Presentes | despesa |
+| 💊 | `:pill:` | Saúde | despesa |
+| 🛡️ | `:shield:` | Seguros | despesa |
+| 🚗 | `:car:` | Transporte | despesa |
+| 👕 | `:shirt:` | Vestuário | despesa |
+| ✈️ | `:airplane:` | Viagem | despesa |
+| 💵 | `:dollar:` | Outras receitas | receita |
+| 📈 | `:chart_with_upwards_trend:` | Rendimentos | receita |
+| 💰 | `:moneybag:` | Salário | receita |
+| 💼 | `:briefcase:` | Trabalho extra | receita |
+
+### Ações
+
+| Emoji | Código no Slack | Efeito |
+|---|---|---|
+| 🔁 | `:repeat:` | Inverte receita e despesa, ou o sentido da transferência |
+| ↔️ | `:left_right_arrow:` | Transferência entre a conta e Investimentos; confirma |
+| 🚫 | `:no_entry_sign:` | Ignora o lançamento |
 
 A última reação vence. Tirar uma reação desfaz o efeito dela, se ele ainda valer.
 

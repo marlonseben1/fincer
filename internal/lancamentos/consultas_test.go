@@ -198,10 +198,11 @@ func TestCategorias(t *testing.T) {
 	a := novoAmbiente(t)
 	a.conn.Exec(`UPDATE categorias SET arquivada_em = '2026-12-31T00:00:00.000000000Z' WHERE emoji = 'tada'`)
 	despesas, receitas, err := a.repo.Categorias(context.Background())
-	if err != nil || len(despesas) != 9 || len(receitas) != 2 {
+	if err != nil || len(despesas) != 18 || len(receitas) != 4 {
 		t.Fatalf("%d despesas, %d receitas, %v", len(despesas), len(receitas), err)
 	}
-	if despesas[0].Emoji != "hamburger" || despesas[0].Nome != "Alimentação" || receitas[0].Emoji != "moneybag" ||
+	// Em ordem alfabética, para achar a categoria na lista.
+	if despesas[0].Emoji != "weight_lifter" || despesas[0].Nome != "Academia" || receitas[0].Emoji != "dollar" ||
 		slices.ContainsFunc(despesas, func(c Categoria) bool { return c.Emoji == "tada" }) {
 		t.Fatalf("despesas %+v receitas %+v", despesas, receitas)
 	}
